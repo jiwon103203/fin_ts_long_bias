@@ -1,0 +1,8 @@
+numpy>=1.24
+pandas>=2.1
+scikit-learn>=1.2   # lightgbm 의 sklearn API
+lightgbm>=4.0
+joblib>=1.3
+yfinance>=0.2.40
+matplotlib>=3.7
+pytest>=7           # tests/

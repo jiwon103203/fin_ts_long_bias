@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 실행 결과 · 학습 캐시 (results/ 에는 정리한 결과만 커밋)
+out/
+
+# 내려받은 가격 데이터 (Yahoo Finance 데이터는 커밋하지 않음)
+data/
