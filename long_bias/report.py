@@ -51,8 +51,9 @@ def paper_check(summary: pd.DataFrame) -> pd.DataFrame:
         ref = PAPER_TABLE3.get(r["ticker"], {}).get(r["strategy"])
         if ref is None:
             continue
+        paper_theta = ref[2] if len(ref) > 2 else {"50%": 0.5, "B&H": 0.0}.get(r["strategy"], np.nan)
         rows.append({"ticker": r["ticker"], "strategy": r["strategy"],
-                     "theta": r["theta"], "paper_theta": ref[2] if len(ref) > 2 else r["theta"],
+                     "theta": r["theta"], "paper_theta": paper_theta,
                      "return": r["avg_return"], "paper_return": ref[0],
                      "sharpe": r["avg_sharpe"], "paper_sharpe": ref[1]})
     return pd.DataFrame(rows)
@@ -269,7 +270,8 @@ def write_summary(path: str, summary: pd.DataFrame, improvement: pd.DataFrame, c
                             "acc = 방향 정확도, B&H acc = 상승 기간 비율.", "", _md_table(tab)]
     if len(check):
         c = check.copy()
-        c["θ"] = c.apply(lambda r: f"{r['theta'] * 100:.1f}% ({r['paper_theta'] * 100:.0f}%)", axis=1)
+        c["θ"] = c.apply(lambda r: f"{r['theta'] * 100:.1f}%" + ("" if pd.isna(r["paper_theta"])
+                                                                   else f" ({r['paper_theta'] * 100:.0f}%)"), axis=1)
         c["return (paper)"] = c.apply(lambda r: f"{r['return']:.4f} ({r['paper_return']:.4f})", axis=1)
         c["Sharpe (paper)"] = c.apply(lambda r: f"{r['sharpe']:.3f} ({r['paper_sharpe']:.3f})", axis=1)
         out += ["", "## 논문 Table 3 과 비교 (일간, 논문 특징)", "",

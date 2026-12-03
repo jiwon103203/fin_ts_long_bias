@@ -74,6 +74,7 @@ def parse_args(argv=None):
     g = p.add_argument_group("실행")
     g.add_argument("--out", default="out/long_bias")
     g.add_argument("--n-jobs", type=int, default=os.cpu_count() or 1)
+    g.add_argument("--cache-dir", default=None, help="학습 캐시 위치 (기본 OUT/cache). 다른 --out 에서 같은 학습을 다시 쓸 때")
     g.add_argument("--no-cache", action="store_true", help="학습 캐시를 쓰지 않음")
     g.add_argument("--no-plots", action="store_true")
     g.add_argument("-q", "--quiet", action="store_true")
@@ -126,7 +127,7 @@ def main(argv=None) -> int:
                 logger.info("%s %s %s: %d rows %s ~ %s, %d features", name, freq, fs, len(ds),
                             ds.index[0].date(), ds.index[-1].date(), len(cols))
 
-    cache = None if a.no_cache else os.path.join(a.out, "cache")
+    cache = None if a.no_cache else (a.cache_dir or os.path.join(a.out, "cache"))
     preds = run_rolling(jobs, cfg, n_jobs=a.n_jobs, cache_dir=cache)
     logger.info("training done in %.0fs", time.time() - t0)
 
