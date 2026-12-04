@@ -1,0 +1,39 @@
+{
+  "tickers": [
+    "KOSPI=data/kospi_data.xlsx",
+    "KOSDAQ=data/kosdaq_data.xlsx"
+  ],
+  "freqs": [
+    "D",
+    "W",
+    "M"
+  ],
+  "feature_sets": [
+    "paper",
+    "ti"
+  ],
+  "ti_windows": [
+    5,
+    20
+  ],
+  "seeds": 20,
+  "subsample_freq": 1,
+  "lgbm": {
+    "learning_rate": 0.02,
+    "n_estimators": 1000,
+    "max_depth": 4,
+    "num_leaves": 15,
+    "min_child_samples": 30,
+    "subsample": 0.8,
+    "colsample_bytree": 1.0
+  },
+  "train_years": 14,
+  "test": "2011-2025",
+  "boundary": "auto",
+  "theta": "0.0-50.0%/1.0",
+  "update_first": 50.0,
+  "update_lookback": 0,
+  "update_metric": "mean",
+  "cost_bps": 0.0,
+  "delay": 0
+}
