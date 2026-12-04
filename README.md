@@ -14,6 +14,7 @@ python run_long_bias.py --tickers ^KS11,^KQ11 --freqs W,M            # 한국 �
 python run_long_bias.py --seeds 3                                    # 빠른 확인
 python run_long_bias.py --cost-bps 5 --delay 1                       # 거래비용 · 체결 지연 민감도
 python run_long_bias.py --tickers my_index.csv                       # 로컬 csv (date, close [, open, high, low, adj close])
+python run_long_bias.py --tickers KOSPI=data/kospi_data.xlsx,KOSDAQ=data/kosdaq_data.xlsx --out out/long_bias_kr   # DataGuide 엑셀
 pytest tests                                                         # 특징 식 · 미래 정보 미사용 · 분할 · 전략 · 전체 실행
 ```
 
@@ -103,6 +104,15 @@ python run_long_bias.py --out out/long_bias_cost5 --cache-dir out/long_bias/cach
 | EWJ · EWU · EWG · EWQ · EWC · EWI | iShares MSCI 일본 · 영국 · 독일 · 프랑스 · 캐나다 · 이탈리아 | 1996-03 | 2011 |
 | ^KS11 | KOSPI (가격지수, 배당 미포함) | 1996-12 | 2011 |
 | ^KQ11 | KOSDAQ (가격지수) | 2000-10 | 2015 |
+| KOSPI · KOSDAQ (DataGuide `.xlsx`) | 같은 지수, 시가 · 고가 · 저가 포함 | 1990-01 · 1996-07 | 2011 |
+
+**파일 입력** — `.xlsx`는 DataGuide 형식(메타데이터 줄 뒤 `D A T E | 종가지수 | 시가지수 | 고가지수 | 저가지수`)이고, 열 순서가 아니라 머리글로 열을 찾습니다. `.csv`는 `date, close` (+ `open, high, low`, `adj close`)입니다. 티커 자리에 `NAME=경로`를 주면 결과에 NAME으로 표시됩니다. DataGuide 데이터는 라이선스 때문에 저장소에 올리지 않습니다(`data/`와 `*.xlsx`는 `.gitignore`).
+
+파일 데이터에서 다음을 처리합니다.
+- 시가 = 고가 = 저가 = 종가인 행(KOSDAQ 1996년 147행의 자리채움)과 시가가 고가 · 저가 밖에 있는 행(KOSPI 1992 · 1996년 3행, 전날 값이 복사된 stale 행)은 시가 · 고가 · 저가만 비웁니다. 종가는 그대로 씁니다.
+- 기술지표는 시가 · 고가 · 저가가 없는 행만 종가 전용 식(고가 = 저가 = 종가)을 쓰고, 나머지 행은 OHLC 원식을 씁니다. 한두 행이 비었다고 전체를 종가 전용으로 바꾸지 않습니다.
+- 1998-12까지 있던 토요일 장은 그대로 거래일로 씁니다(평가 구간과는 겹치지 않고 학습에만 들어갑니다). 주간 봉은 토요일 경계라 토요일 장이 앞선 월~금 주에 묶입니다.
+- 종가가 없는 마지막 행(당일 장 마감 전)은 버립니다.
 
 ## 출력 (`--out`, 기본 `out/long_bias/`)
 

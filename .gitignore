@@ -7,3 +7,4 @@ out/
 
 # 내려받은 가격 데이터 (Yahoo Finance 데이터는 커밋하지 않음)
 data/
+*.xlsx

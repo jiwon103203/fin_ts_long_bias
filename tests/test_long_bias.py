@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from long_bias.data import load_csv, resample
-from long_bias.features import PAPER_FEATURES, make_dataset, paper_features
+from long_bias.data import load_csv, load_dataguide, load_prices, mask_untrusted_ohlc, resample
+from long_bias.features import PAPER_FEATURES, make_dataset, paper_features, ti_features
 from long_bias.predict import PredictionSet, WindowConfig, split_masks, evaluation_years
 from long_bias.strategy import (apply_execution, evaluate, select_update_thresholds, theta_grid, year_starts,
                                 yearly_stats)
@@ -70,7 +70,7 @@ def test_no_lookahead(prices, feature_set):
     pd.testing.assert_frame_equal(ds.loc[keep, cols], ds2.loc[keep, cols])
 
 
-@pytest.mark.parametrize("freq,rule", [("W", "W-FRI"), ("M", "M")])
+@pytest.mark.parametrize("freq,rule", [("W", "W-SAT"), ("M", "M")])
 def test_resample(prices, freq, rule):
     out = resample(prices, freq)
     key = prices.index.to_period(rule)
@@ -79,6 +79,107 @@ def test_resample(prices, freq, rule):
     np.testing.assert_allclose(out["close"].to_numpy(), g["close"].last().to_numpy())
     np.testing.assert_allclose(out["high"].to_numpy(), g["high"].max().to_numpy())
     np.testing.assert_allclose(out["open"].to_numpy(), g["open"].first().to_numpy())
+
+
+def test_weekly_weekday_data_same_as_friday_weeks(prices):
+    """월~금만 있는 데이터는 토요일 경계(W-SAT)와 금요일 경계(W-FRI)의 주가 같다."""
+    out = resample(prices, "W")
+    key = prices.index.to_period("W-FRI")
+    g = prices.groupby(key)
+    assert len(out) == g.ngroups
+    np.testing.assert_allclose(out["close"].to_numpy(), g["close"].last().to_numpy())
+    np.testing.assert_allclose(out["open"].to_numpy(), g["open"].first().to_numpy())
+
+
+def test_weekly_saturday_session_joins_preceding_week():
+    """토요일 장(DataGuide 1998 년까지)은 앞선 월~금과 한 주다 (다음 주 월요일과 묶이면 안 된다)."""
+    idx = pd.DatetimeIndex(["1998-03-02", "1998-03-03", "1998-03-06", "1998-03-07", "1998-03-09", "1998-03-10"])
+    df = pd.DataFrame({"open": [10, 11, 12, 13, 14, 15.0], "high": [11, 12, 13, 14, 15, 16.0],
+                       "low": [9, 10, 11, 12, 13, 14.0], "close": [10.5, 11.5, 12.5, 13.5, 14.5, 15.5]}, index=idx)
+    out = resample(df, "W")
+    assert list(out.index) == [pd.Timestamp("1998-03-07"), pd.Timestamp("1998-03-10")]
+    assert out.loc["1998-03-07", "open"] == 10 and out.loc["1998-03-07", "close"] == 13.5
+    assert out.loc["1998-03-07", "high"] == 14 and out.loc["1998-03-07", "low"] == 9
+    assert out.loc["1998-03-10", "open"] == 14
+
+
+def _write_dataguide(path, rows):
+    """DataGuide 형식: 메타데이터 줄 + ``D A T E | 종가지수 | 시가지수 | 고가지수 | 저가지수`` 머리행."""
+    meta = [["Refresh", "Last Update : 2026-12-04 13:21:42", None, None, None], [0, None, None, None, None],
+            ["Time Series (Sector)", None, None, None, None], ["Frequency", "D", "Ascending", 0, None],
+            ["Period(From)", 19900102, "Korean", 0, None], [None] * 5, ["Code", "IKQ900", "IKQ900", "IKQ900", "IKQ900"],
+            ["Name", "코스닥", "코스닥", "코스닥", "코스닥"], ["Unit", "P", "P", "P", "P"], [None] * 5,
+            ["D A T E", "종가지수", "시가지수", "고가지수", "저가지수"]]
+    pd.DataFrame(meta + rows).to_excel(path, header=False, index=False)
+
+
+def test_load_dataguide(tmp_path):
+    ts = pd.Timestamp
+    rows = [[ts("1996-07-01"), 1000, 1000, 1000, 1000],        # 자리채움 (시가 = 고가 = 저가 = 종가)
+            [ts("1996-07-02"), 1001.7, 1001.7, 1001.7, 1001.7],
+            [ts("1996-07-06"), 1010.0, 1004.0, 1012.0, 1003.0],  # 토요일 장
+            [ts("1996-07-08"), 1020.0, 1011.0, 1022.0, 1010.0],  # 정상
+            [ts("1996-07-09"), 1015.0, 1021.0, 1021.5, 1014.0],  # 정상
+            [ts("1996-07-10"), 1000.0, 1021.0, 1021.5, 1014.0],  # 종가가 저가 밖 (stale)
+            [ts("1996-07-11"), 1012.0, 1013.5, 1018.0, 1012.0],  # 시가가 고가 · 저가 안 (정상)
+            [ts("1996-07-12"), 1015.0, 1025.0, 1018.0, 1012.0],  # 시가가 고가 밖 (stale)
+            [ts("1996-07-13"), np.nan, np.nan, np.nan, np.nan]]  # 마지막 날 종가 없음
+    path = tmp_path / "kosdaq_data.xlsx"
+    _write_dataguide(path, rows)
+    df = load_dataguide(str(path))
+    assert list(df.columns) == ["open", "high", "low", "close"]          # 열 순서(종가 먼저)와 무관하게 이름으로 읽는다
+    assert len(df) == 8 and df.index[-1] == ts("1996-07-12")             # 종가 없는 행 제거
+    assert df.loc["1996-07-06", ["open", "high", "low", "close"]].tolist() == [1004.0, 1012.0, 1003.0, 1010.0]
+    bad = ["1996-07-01", "1996-07-02", "1996-07-10", "1996-07-12"]
+    assert df.loc[bad, ["open", "high", "low"]].isna().all().all()       # 자리채움 · stale 은 시가 · 고가 · 저가만 비움
+    assert df.loc[bad, "close"].notna().all() and df.loc["1996-07-10", "close"] == 1000.0
+    ok = ["1996-07-06", "1996-07-08", "1996-07-09", "1996-07-11"]
+    assert df.loc[ok, ["open", "high", "low"]].notna().all().all()
+
+
+def test_load_dataguide_needs_header(tmp_path):
+    path = tmp_path / "x.xlsx"
+    pd.DataFrame([[1, 2], [3, 4]]).to_excel(path, header=False, index=False)
+    with pytest.raises(ValueError, match="D A T E"):
+        load_dataguide(str(path))
+
+
+def test_mask_untrusted_ohlc_keeps_close_and_good_rows():
+    df = pd.DataFrame({"open": [10, 10, 11], "high": [10, 12, 12], "low": [10, 9, 10], "close": [10, 11, 11.5]})
+    out = mask_untrusted_ohlc(df)
+    assert out.iloc[0][["open", "high", "low"]].isna().all()
+    assert out.iloc[1:].notna().all().all() and (out["close"] == df["close"]).all()
+
+
+def test_load_prices_name_equals_path(tmp_path, monkeypatch):
+    path = tmp_path / "1b3bfb4f-kospi_data.xlsx"
+    _write_dataguide(path, [[pd.Timestamp("1996-07-08"), 1020.0, 1011.0, 1022.0, 1010.0]])
+    name, df = load_prices(f"KOSPI={path}", data_dir=str(tmp_path / "d"))
+    assert name == "KOSPI" and len(df) == 1
+    name, _ = load_prices(str(path), data_dir=str(tmp_path / "d"))
+    assert name == "1b3bfb4f-kospi_data"
+    # '=' 뒤가 파일이 아니면 티커(GC=F 등)로 본다
+    seen = []
+    monkeypatch.setattr("long_bias.data.download_yf", lambda spec, **kw: seen.append(spec) or synthetic_ohlc("2020-01-01", "2020-03-01"))
+    name, _ = load_prices("GC=F", data_dir=str(tmp_path / "d"))
+    assert name == "GC=F" and seen == ["GC=F"]
+
+
+def test_ti_features_missing_ohlc_rows_fall_back_per_row(prices):
+    """고가 · 저가가 일부 행에서 비어도 전체를 종가 전용으로 바꾸지 않는다 — 그 행만 종가 전용 식."""
+    p = prices.iloc[:400].copy()
+    k = 300
+    p.loc[p.index[k:k + 3], ["open", "high", "low"]] = np.nan
+    out = ti_features(p, [5])
+    full = ti_features(prices.iloc[:400], [5])
+    close_only = ti_features(prices.iloc[:400], [5], close_only=True)
+    pd.testing.assert_frame_equal(out.iloc[:k], full.iloc[:k])                       # 비기 전은 OHLC 원식 그대로
+    assert not np.allclose(out["atr_5"].iloc[100:k], close_only["atr_5"].iloc[100:k])  # 종가 전용 식과는 다르다
+    assert not np.allclose(out["atr_5"].iloc[k:k + 3], full["atr_5"].iloc[k:k + 3])  # 빈 행은 종가 전용 식
+    # 하나도 없으면 전체가 종가 전용 식
+    none = prices.iloc[:400].copy()
+    none[["open", "high", "low"]] = np.nan
+    pd.testing.assert_frame_equal(ti_features(none, [5]), close_only)
 
 
 def test_resample_partial_ohlc_is_close_only(prices):

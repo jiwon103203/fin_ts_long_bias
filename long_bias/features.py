@@ -7,7 +7,7 @@
     vol10   σ_{t,10}  = 최근 10기간 R 표본표준편차 (ddof = 1)
 
 ``ti`` — ``paper`` 4개 + kosdaq_ti 의 10개 기술지표를 입력 창 n 마다(기본 n = 5, 20) 계산해 ``{지표}_{n}`` 으로 붙인다.
-    고가 · 저가가 모든 행에 있으면 OHLC 원식, 아니면 종가 전용 식(고가 = 저가 = 종가)을 쓴다.
+    고가 · 저가가 있는 행은 OHLC 원식, 없는 행은 그 행만 종가 전용 식(고가 = 저가 = 종가)을 쓴다.
 
 학습 표본은 '목표 날짜' d 로 색인한다: X_d = 직전 기간 t = d-1 의 특징, ``target_ret`` = R_d, ``y`` = 1[R_d > 0]
 (논문 식 5, R = 0 은 하락). 그래서 X 는 d-1 까지의 가격만 쓴다. 논문 특징이 계산되지 않는 앞쪽 행은 버리고,
@@ -16,11 +16,14 @@
 
 from __future__ import annotations
 
+import logging
 from typing import List, Sequence, Tuple
 
 import pandas as pd
 
 from .indicators import compute_indicators
+
+logger = logging.getLogger(__name__)
 
 PAPER_FEATURES = ("ret", "ma5", "ma20", "vol10")
 FEATURE_SETS = ("paper", "ti")
@@ -32,13 +35,15 @@ def paper_features(close: pd.Series) -> pd.DataFrame:
                          "vol10": r.rolling(10).std(ddof=1)}, index=close.index)
 
 
-def has_ohlc(df: pd.DataFrame) -> bool:
-    return bool(df[["high", "low"]].notna().all().all())
+def ti_features(df: pd.DataFrame, windows: Sequence[int], close_only: bool = False) -> pd.DataFrame:
+    """고가 · 저가가 없는 행은 그 행만 고가 = 저가 = 종가로 둔다 (한두 행이 비었다고 전체를 종가 전용으로 바꾸지 않는다).
 
-
-def ti_features(df: pd.DataFrame, windows: Sequence[int], close_only: bool | None = None) -> pd.DataFrame:
-    if close_only is None:
-        close_only = not has_ohlc(df)
+    고가 · 저가가 하나도 없으면 전체가 종가 전용 식이 된다. ``close_only=True`` 면 모든 행에 종가 전용 식을 쓴다.
+    """
+    miss = int((~df[["high", "low"]].notna().all(axis=1)).sum())
+    if miss and not close_only:
+        logger.info("%d / %d rows without high/low → close-only formula on those rows", miss, len(df))
+        df = df.assign(high=df["high"].fillna(df["close"]), low=df["low"].fillna(df["close"]))
     return pd.concat([compute_indicators(df, n, close_only=close_only).add_suffix(f"_{n}") for n in windows], axis=1)
 
 
