@@ -161,3 +161,15 @@ def test_meta_learns_to_upweight_recent_segments():
     q = apply_meta(st, t.time_perf)
     recent, old = q[-6:].mean(), q[:6].mean()
     assert recent > old and q.std() > 0.05
+
+
+def test_fit_dynamic_parallel_same_as_serial(panel):
+    prox = fit_segment_proxies(panel, device=torch.device("cpu"))
+    perf = perf_matrix(panel, prox, device=torch.device("cpu"))
+    tasks = make_meta_tasks(panel, perf, H=6, meta_train_years=2)
+    st = segment_stats(panel)
+    a = fit_dynamic(tasks, [2005, 2006], st, H=6, n_meta_seeds=2, epochs=2)
+    b = fit_dynamic(tasks, [2005, 2006], st, H=6, n_meta_seeds=2, epochs=2, n_jobs=2)
+    for Y in (2005, 2006):
+        np.testing.assert_allclose(a.states[Y]["w"], b.states[Y]["w"], rtol=1e-10)
+        assert a.states[Y]["k"] == pytest.approx(b.states[Y]["k"])

@@ -166,8 +166,8 @@ class TaskLoss:
     def __init__(self, stats: SegmentStats, alpha: float = 0.01, loss: str = "ic", device=None):
         torch = _torch()
         self.device = device or torch.device("cpu")
-        self.G = torch.as_tensor(stats.gram, dtype=torch.float64, device=self.device)
-        self.c = torch.as_tensor(stats.xz, dtype=torch.float64, device=self.device)
+        self.G = torch.as_tensor(np.array(stats.gram), dtype=torch.float64, device=self.device)
+        self.c = torch.as_tensor(np.array(stats.xz), dtype=torch.float64, device=self.device)
         self.zsum = torch.as_tensor(stats.zsum, dtype=torch.float64, device=self.device)
         self.z2sum = torch.as_tensor(stats.z2sum, dtype=torch.float64, device=self.device)
         self.n = torch.as_tensor(stats.n, dtype=torch.float64, device=self.device)
@@ -197,6 +197,64 @@ class TaskLoss:
         return -cov / torch.sqrt(vp * vz)
 
 
+class TaskBatch:
+    """태스크 묶음을 패딩 + 마스크 텐서로 (조각 수가 다른 태스크를 한 번에 계산)."""
+
+    def __init__(self, tasks: Sequence[MetaTask], device=None):
+        torch = _torch()
+        B = len(tasks)
+        H = tasks[0].time_perf.shape[0]
+        J = max(len(t.train_segs) for t in tasks)
+        tp = np.zeros((B, H, J))
+        idx = np.zeros((B, J), dtype=np.int64)
+        mask = np.zeros((B, J))
+        for i, t in enumerate(tasks):
+            n = len(t.train_segs)
+            tp[i, :, :n] = t.time_perf
+            idx[i, :n] = t.train_segs
+            mask[i, :n] = 1.0
+        dev = device or torch.device("cpu")
+        self.tp = torch.as_tensor(tp, dtype=torch.float64, device=dev)
+        self.idx = torch.as_tensor(idx, dtype=torch.long, device=dev)
+        self.mask = torch.as_tensor(mask, dtype=torch.float64, device=dev)
+        self.test = torch.as_tensor([t.test_seg for t in tasks], dtype=torch.long, device=dev)
+
+    def subset(self, rows):
+        out = object.__new__(TaskBatch)
+        out.tp, out.idx, out.mask, out.test = self.tp[rows], self.idx[rows], self.mask[rows], self.test[rows]
+        return out
+
+
+def batch_weights(model: "TimeWeightMeta", batch: TaskBatch):
+    """(B, J) 조각 가중치 (패딩 칸 = 0)."""
+    torch = _torch()
+    score = torch.einsum("bhj,h->bj", batch.tp, model.w) + model.b
+    n = batch.mask.sum(1, keepdim=True)
+    mean = (score * batch.mask).sum(1, keepdim=True) / n
+    q = weights_from_score((score - mean) * model.k, model.clip_weight, model.clip, model.mix_lambda)
+    return q * batch.mask
+
+
+def batch_loss(model: "TimeWeightMeta", batch: TaskBatch, lf: "TaskLoss"):
+    """태스크별 손실 (B,)."""
+    torch = _torch()
+    q = batch_weights(model, batch)
+    A = torch.einsum("bj,bjkl->bkl", q, lf.G[batch.idx]) + lf.pen
+    bvec = torch.einsum("bj,bjk->bk", q, lf.c[batch.idx])
+    beta = torch.linalg.solve(A, bvec.unsqueeze(-1)).squeeze(-1)                 # (B, F+1)
+    Gp, cp, n = lf.G[batch.test], lf.c[batch.test], lf.n[batch.test]
+    sp = (beta * Gp[:, 0, :]).sum(1)
+    spp = torch.einsum("bk,bkl,bl->b", beta, Gp, beta)
+    spz = (beta * cp).sum(1)
+    sz, szz = lf.zsum[batch.test], lf.z2sum[batch.test]
+    if lf.loss == "mse":
+        return (szz - 2 * spz + spp) / n
+    cov = spz - sp * sz / n
+    vp = torch.clamp(spp - sp * sp / n, min=1e-18)
+    vz = torch.clamp(szz - sz * sz / n, min=1e-18)
+    return -cov / torch.sqrt(vp * vz)
+
+
 # ---------------------------------------------------------------------------
 # 동적 학습
 # ---------------------------------------------------------------------------
@@ -209,53 +267,71 @@ class MetaFit:
 
 
 def _train_one(tasks: Sequence[MetaTask], loss_fn: TaskLoss, H: int, seed: int, clip_weight: float, clip: str,
-               mix_lambda: float, epochs: int, lr: float, val_frac: float, device):
+               mix_lambda: float, epochs: int, lr: float, val_frac: float, device, batch_size: int = 1):
+    """태스크마다(``batch_size`` 개씩) Adam 한 걸음 (Qlib MetaModelDS 와 같은 방식). 에폭마다 검증 손실을 재고 가장 낮은
+    에폭의 파라미터를 돌려준다."""
     torch = _torch()
     torch.manual_seed(seed)
     model = TimeWeightMeta(H, clip_weight, clip, mix_lambda, seed=seed, device=device)
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     n_val = max(1, int(round(len(tasks) * val_frac))) if len(tasks) >= 5 else 0
-    tr, va = list(tasks[:len(tasks) - n_val]), list(tasks[len(tasks) - n_val:])
-    tps = {id(t): torch.as_tensor(t.time_perf, dtype=torch.float64, device=device) for t in tasks}
+    n_tr = len(tasks) - n_val
+    allb = TaskBatch(tasks, device)
+    trb = allb.subset(torch.arange(n_tr))
+    vab = allb.subset(torch.arange(n_tr, len(tasks))) if n_val else None
     rng = np.random.default_rng(seed)
 
-    def eval_loss(ts):
-        if not ts:
+    def eval_loss(b):
+        if b is None:
             return float("nan")
         with torch.no_grad():
-            return float(np.mean([float(loss_fn(model.weights(tps[id(t)]), t.train_segs, t.test_seg)) for t in ts]))
+            return float(torch.nanmean(batch_loss(model, b, loss_fn)))
 
-    best = (eval_loss(va) if va else eval_loss(tr), 0, model.state())
-    hist_tr, hist_va = [eval_loss(tr)], [best[0] if va else float("nan")]
+    l0 = eval_loss(vab) if vab is not None else eval_loss(trb)
+    best = (l0, 0, model.state())
+    hist_tr, hist_va = [eval_loss(trb)], [l0 if vab is not None else float("nan")]
     for ep in range(1, epochs + 1):
-        for i in rng.permutation(len(tr)):
-            t = tr[i]
+        order = rng.permutation(n_tr)
+        for s0 in range(0, n_tr, batch_size):
+            rows = torch.as_tensor(order[s0:s0 + batch_size], dtype=torch.long)
             opt.zero_grad()
-            loss = loss_fn(model.weights(tps[id(t)]), t.train_segs, t.test_seg)
+            loss = batch_loss(model, trb.subset(rows), loss_fn).mean()
             if torch.isfinite(loss):
                 loss.backward()
                 opt.step()
-        ltr = eval_loss(tr)
-        lva = eval_loss(va) if va else ltr
+        ltr = eval_loss(trb)
+        lva = eval_loss(vab) if vab is not None else ltr
         hist_tr.append(ltr)
-        hist_va.append(lva if va else float("nan"))
+        hist_va.append(lva if vab is not None else float("nan"))
         if lva < best[0]:
             best = (lva, ep, model.state())
     return best[2], {"seed": seed, "train": hist_tr, "val": hist_va, "best_epoch": best[1]}
 
 
+def _fit_job(avail, stats, alpha, loss, H, seed, clip_weight, clip, mix_lambda, epochs, lr, val_frac, device,
+             batch_size, deterministic, threads):
+    torch = _torch()
+    if threads:
+        torch.set_num_threads(threads)
+    if deterministic:
+        torch.use_deterministic_algorithms(True, warn_only=True)
+    lf = TaskLoss(stats, alpha, loss, device)
+    return _train_one(avail, lf, H, seed, clip_weight, clip, mix_lambda, epochs, lr, val_frac, device, batch_size)
+
+
 def fit_dynamic(tasks: Sequence[MetaTask], eval_years: Sequence[int], stats: SegmentStats, H: int,
                 loss: str = "ic", alpha: float = 0.01, n_meta_seeds: int = 5, seed0: int = 43, epochs: int = 30,
                 lr: float = 1e-3, val_frac: float = 0.2, clip_weight: float = 2.0, clip: str = "tanh",
-                mix_lambda: float = 0.0, device=None, deterministic: bool = True) -> MetaFit:
-    """평가 연도마다 메타모델을 확장창으로 다시 학습한다 (테스트 기간이 Y 이전에 끝난 태스크만)."""
+                mix_lambda: float = 0.0, device=None, deterministic: bool = True, batch_size: int = 1,
+                n_jobs: int = 1) -> MetaFit:
+    """평가 연도마다 메타모델을 확장창으로 다시 학습한다 (테스트 기간이 Y 이전에 끝난 태스크만).
+
+    (연도, 메타 시드) 학습은 서로 독립이라 ``n_jobs`` 개 프로세스로 나눠 돌린다(CPU 일 때). 결과는 n_jobs 와 무관하다."""
     torch = _torch()
-    if deterministic:
-        torch.use_deterministic_algorithms(True, warn_only=True)
     device = device or torch.device("cpu")
-    loss_fn = TaskLoss(stats, alpha, loss, device)
     tasks = sorted(tasks, key=lambda t: t.test_start)
     out = MetaFit({})
+    jobs, keys = [], []
     for Y in eval_years:
         avail = [t for t in tasks if t.test_end <= pd.Timestamp(Y, 1, 1)]
         out.n_tasks[Y] = len(avail)
@@ -263,13 +339,20 @@ def fit_dynamic(tasks: Sequence[MetaTask], eval_years: Sequence[int], stats: Seg
             logger.warning("meta year %d: 태스크가 %d 개라 균등 가중치를 씁니다", Y, len(avail))
             out.states[Y] = {"w": np.zeros(H), "b": 0.0, "k": 0.0}
             continue
-        states, curves = [], []
         for s in range(n_meta_seeds):
-            st, cv = _train_one(avail, loss_fn, H, seed0 + s, clip_weight, clip, mix_lambda, epochs, lr, val_frac,
-                                device)
-            states.append(st)
-            curves.append(cv)
+            jobs.append((avail, stats, alpha, loss, H, seed0 + s, clip_weight, clip, mix_lambda, epochs, lr, val_frac,
+                         device, batch_size, deterministic, 1 if (n_jobs > 1 and device.type == "cpu") else 0))
+            keys.append(Y)
+    if n_jobs > 1 and device.type == "cpu" and len(jobs) > 1:
+        from joblib import Parallel, delayed
+
+        res = Parallel(n_jobs=n_jobs)(delayed(_fit_job)(*j) for j in jobs)
+    else:
+        res = [_fit_job(*j) for j in jobs]
+    for Y in dict.fromkeys(keys):
+        rs = [r for k, r in zip(keys, res) if k == Y]
+        states = [r[0] for r in rs]
         out.states[Y] = {"w": np.mean([s["w"] for s in states], axis=0), "b": float(np.mean([s["b"] for s in states])),
                          "k": float(np.mean([s["k"] for s in states]))}
-        out.curves[Y] = curves
+        out.curves[Y] = [r[1] for r in rs]
     return out

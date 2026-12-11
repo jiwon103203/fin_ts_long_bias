@@ -197,7 +197,7 @@ def perf_matrix(panel: Panel, proxies: Proxies, demean: bool = False, device=Non
     dev = device or get_device()
     P = predict_all(panel, proxies, dev)                                       # (N, J)
     z = torch.as_tensor(np.array(panel.df["z"], dtype=float), dtype=torch.float64, device=dev)
-    blk = torch.as_tensor(panel.df["block_id"].to_numpy(), dtype=torch.long, device=dev)
+    blk = torch.as_tensor(np.array(panel.df["block_id"]), dtype=torch.long, device=dev)
     B = J = P.shape[1]
     n = torch.zeros(B, dtype=torch.float64, device=dev).index_add_(0, blk, torch.ones_like(z))
     sz = torch.zeros(B, dtype=torch.float64, device=dev).index_add_(0, blk, z)

@@ -47,6 +47,7 @@ class DDGDAConfig:
     val_frac: float = 0.2
     meta_only: Tuple[str, ...] = ()
     device: str = "auto"
+    n_jobs: int = 1                # CPU 에서 (연도, 메타 시드) 학습을 나눠 돌릴 프로세스 수
 
     @classmethod
     def from_json(cls, path: str) -> "DDGDAConfig":
@@ -59,6 +60,7 @@ class DDGDAConfig:
     def key(self) -> str:
         d = asdict(self)
         d.pop("device", None)
+        d.pop("n_jobs", None)
         return hashlib.sha1(json.dumps(d, sort_keys=True).encode()).hexdigest()[:10]
 
 
@@ -103,7 +105,7 @@ class DDGDAProvider:
         self.fit: MetaFit = fit_dynamic(self.tasks, eval_years, self.stats, config.H, config.loss, config.alpha,
                                         config.n_meta_seeds, epochs=config.epochs, lr=config.lr,
                                         val_frac=config.val_frac, clip_weight=config.clip_weight, clip=config.clip,
-                                        mix_lambda=config.mix_lambda, device=dev)
+                                        mix_lambda=config.mix_lambda, device=dev, n_jobs=config.n_jobs)
         self.timings["meta"] = time.time() - t2
         if dev.type == "cuda":
             self.timings["gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30

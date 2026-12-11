@@ -98,3 +98,41 @@
   - GFExp 의 나이는 (기간 시작 − 목표 날짜) / 365.25 년입니다.
 - 테스트: Y + Uniform == 기존 결과(비트 단위) / Y 기간 = split_masks / Q · M 기간의 평가 행 합집합 == 기존 평가 행, 기간끼리
   겹치지 않음 / 모든 학습 행의 목표 날짜 < 기간 시작 / 가중치 · 일정이 바뀌면 캐시 키가 바뀜. 전체 102 passed, 1 skipped.
+
+## S7 · S8. P3-2 패널 · 프록시 · 성과 행렬, P3-3 메타모델 (`long_bias/reweight/`)
+
+- `panel.build_panel` (z = R / σ60, 달력 월 · 분기 조각), `proxy.fit_segment_proxies` (조각 내부 표준화 + 배치
+  `torch.linalg.solve`, float64), `proxy.perf_matrix`, `meta.make_meta_tasks`, `meta.TimeWeightMeta`, `meta.TaskLoss` ·
+  `meta.batch_loss` (패딩 + 마스크 배치), `meta.fit_dynamic`.
+- 환경: 이 작업 환경(클라우드 컨테이너)에는 GPU 가 없어 CPU torch 2.x 로 돌렸습니다. `proxy.torch_env()` 가 torch 판 ·
+  CUDA 빌드 · capability(12, 0) · cu128 이상 여부를 기록하고, GPU 가 없으면 CPU 로 계속합니다(가이드 S7 대로). Blackwell
+  장비에서는 `--device cuda` 로 같은 코드를 씁니다.
+- 결정
+  - 저장하는 perf 는 행 평균을 빼지 않은 원래 값(자기 조각 = NaN)입니다. 행 평균 제거 · 0 채움은 메타 태스크가 쓸 수 있는
+    열(학습창 조각)만 골라 그때 합니다. 전체 행 평균을 미리 빼면 미래 조각의 프록시가 과거 블록 행에 섞이기 때문입니다.
+    그래서 "블록 b 이후 교란 시 perf 불변" 테스트는 perf[:b, :b] 로 확인합니다.
+  - 특징의 결측(기술지표 앞쪽 warmup)은 조각 표준화 후 0(= 조각 평균)입니다. 프록시로 다른 블록을 예측할 때도 결측 특징은
+    프록시 조각의 평균으로 둡니다.
+  - 리지의 절편은 벌점에서 뺍니다. 메타 손실의 가중 리지는 조각별 Gram 충분통계로 풉니다(행 단위 계산과 수치상 같음).
+  - 엠바고: 테스트 시작보다 2 거래일 앞선 날짜 이전에 끝난 블록만 히스토리로 씁니다. 달력 월 블록이면 바로 앞 달은 빠지고
+    그 앞 30개월(lite 는 8분기)을 씁니다.
+  - 메타 학습은 Qlib 처럼 태스크마다 Adam 한 걸음(batch_size 1)이고, (평가 연도, 메타 시드) 학습을 프로세스로 나눠 돌립니다
+    (결과는 n_jobs 와 무관함을 테스트로 확인). 에폭 0(초기값)도 후보에 넣어 검증 손실이 가장 낮은 에폭을 씁니다.
+- 테스트: σ60 · z 정의 / 패널 미래 교란 / 조각 계수 = 넘파이 리지, 다른 조각 교란에 불변 / perf = 넘파이 단순 구현
+  (atol 1e-8) / perf[:b, :b] 미래 교란 불변 / 메타 태스크의 히스토리 · 학습 조각이 모두 테스트 전 / clip_weight = 1 이면
+  가중치 1 / 연도 Y 모델은 Y 이전에 끝난 태스크만 / 합성 데이터에서 최근 조각 가중치 증가 / 병렬 = 직렬.
+
+## S9. P3-4 적용 · 실험 러너 (`long_bias/reweight/ddgda.py`, `baselines.py`, `run_reweight.py`, `configs/`)
+
+- `DDGDAProvider(config, datasets, feature_cols, eval_years)`: schedule 의 가중치 공급자 인터페이스. 조각 가중치는 달력
+  기준이라 모든 자산이 같은 날짜에 같은 가중치를 받습니다. 프록시가 없는 조각의 행은 직전 조각 가중치를 받습니다.
+- `configs/reweight_qlib.json` (seg M, H 30, IC, 월 재학습), `configs/reweight_lite.json` (seg Q, H 8, MSE, 분기 재학습).
+- `run_reweight.py --variants rr_y,rr_m,gfexp_m,ddgda_qlib,ddgda_lite`: 변형별 PredictionSet → P1 과 같은 규칙 · 시나리오로
+  평가 → `decision_summary.csv`, `p1_verdict.csv`, `p3_verdict.csv`, `segment_weights_*.csv.gz`, `segment_weight_sd.csv`,
+  `meta_*.json`(연도별 선형층 계수 · k · 손실 곡선), `weights_*.png`(히트맵), `weight_sd.png`, `timings.json`, `summary.md`.
+  `--meta-only EWA,EWH,...` 로 메타 전용 자산을 패널에만 넣습니다.
+- 결정
+  - gfexp_m 반감기 {2, 4, 7} 년은 자산 · 특징 묶음마다 과거 평가 연도의 주 시나리오(5bp, next_close) Update Sharpe 로 매년
+    고릅니다(첫해 4년). 선택 자체도 시행 수에 넣습니다.
+  - P3 판정의 "넘는다"는 자산 평균 전체 구간 Sharpe 비교이고, 자산 공동 부트스트랩 구간을 함께 적습니다.
+- 스모크(자산 2개, 평가 2015–2017, 시드 2, 나무 200): 아래 "실행 결과" 참고.
