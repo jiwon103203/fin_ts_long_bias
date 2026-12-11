@@ -258,6 +258,14 @@ python scripts/summarize_upgrade.py                 # results/upgrade_p1_p3/ 로
 KOSDAQ 일간 ti 의 우위는 다음 시가 체결(5bp)에서 B&H 0.310 → Update 0.548(DSR 0.61)로 남지만, 다음 종가 체결에서는
 0.307 → 0.304 로 사라집니다.
 
+**P3 결과 (9개 자산 일간, paper · ti, 시드 5, 같은 결정 규칙 · 시나리오)** — DDG-DA 가 rr_m(월 재학습)과 gfexp_m(지수
+망각)을 모두 넘는다는 근거는 없습니다. 점추정으로 둘 다 넘는 규칙 행이 5개(ti 의 Update · ramp · hedge 는 ddgda_qlib,
+paper 의 aci 는 두 DDG 변형) 있지만 차이가 +0.001~+0.007 이고, 9개 자산 공동 부트스트랩 구간이 모두 0 을 포함하며, DSR ≥ 0.95
+인 자산이 하나도 없어 "방향성 증거"로도 약합니다. 조각 가중치 표준편차 중앙값은 0.11~0.26 이라 메타모델이 균등 가중으로
+무너진 것은 아닙니다(가중치는 실제로 달라졌지만 성과로 이어지지 않음). 예: paper · Update 자산 평균 Sharpe rr_y 0.376,
+rr_m 0.385, gfexp_m 0.362, ddgda_qlib 0.374, ddgda_lite 0.379 (B&H 0.428). 시드 20 재확인(S10-4)은 아직 돌리지 않았습니다
+(CPU 4코어로 약 5시간; 명령은 `docs/UPGRADE_LOG.md` S10).
+
 ## 구조
 
 ```

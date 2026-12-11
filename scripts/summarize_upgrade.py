@@ -92,17 +92,34 @@ def p3_section(p3: str):
            "9개 자산 일간, paper · ti, 시드 5. 변형: rr_y(현행 연 1회), rr_m(월 1회), gfexp_m(월 1회 + 반감기 2·4·7년 중첩 선택), "
            "ddgda_qlib(월 조각 · H 30 · IC), ddgda_lite(분기 조각 · H 8 · MSE). 모든 변형은 평가 행이 같고 같은 P1 결정 계층을 쓴다.",
            "", "### 판정 (가이드 '판정 기준' 2 · 3, 주 시나리오)", "",
-           "채택 = 같은 결정 규칙에서 DDG 변형의 자산 평균 Sharpe 가 rr_m 과 gfexp_m 을 모두 넘고, 기간별 조각 가중치 표준편차 "
-           "중앙값 ≥ 0.05. 구간은 9개 자산 공동 블록 부트스트랩의 평균 Sharpe 차이.", ""]
-    v = ver[~ver["strategy"].isin(["B&H", "50%"])].copy()
+           "채택 = 같은 결정 규칙(Update · P1 규칙)에서 DDG 변형의 자산 평균 Sharpe 가 rr_m 과 gfexp_m 을 모두 넘고, 기간별 "
+           "조각 가중치 표준편차 중앙값 ≥ 0.05 (점추정 기준, 가이드 문구 그대로). 구간은 9개 자산 공동 블록 부트스트랩의 평균 "
+           "Sharpe 차이 95% 구간, '구간>0' 은 두 구간 하한이 모두 0 초과, 'DSR≥0.95' 는 자산 수.", ""]
+    v = ver[~ver["strategy"].isin(["B&H", "Best"]) & ~ver["strategy"].astype(str).str.endswith("%")].copy()
     v["Sharpe (DDG / rr_y / rr_m / gfexp_m)"] = v.apply(
         lambda r: f"{r['sharpe']:.3f} / {r['rr_y_sharpe']:.3f} / {r['rr_m_sharpe']:.3f} / {r['gfexp_m_sharpe']:.3f}", axis=1)
     for ref in ("rr_m", "gfexp_m"):
         v[f"vs {ref} [95%]"] = v.apply(lambda r: f"{r[f'vs_{ref}_diff']:+.3f} [{r[f'vs_{ref}_lo']:+.3f}, {r[f'vs_{ref}_hi']:+.3f}]", axis=1)
     v["가중치 sd"] = v["weight_sd_median"].map(lambda x: _fmt(x, 3))
     v["채택"] = v["adopt"].map({True: "예", False: "아니오"})
-    out.append(_md_table(v[["feature_set", "strategy", "variant", "Sharpe (DDG / rr_y / rr_m / gfexp_m)", "vs rr_m [95%]",
-                            "vs gfexp_m [95%]", "가중치 sd", "채택"]]))
+    cols = ["feature_set", "strategy", "variant", "Sharpe (DDG / rr_y / rr_m / gfexp_m)", "vs rr_m [95%]",
+            "vs gfexp_m [95%]", "가중치 sd"]
+    if "ci_excludes_0" in v:
+        v["구간>0"] = v["ci_excludes_0"].map({True: "예", False: "아니오"})
+        v["DSR≥0.95"] = v["n_dsr_ge_95"].astype(int).astype(str) + "/" + v["n_assets"].astype(int).astype(str)
+        cols += ["구간>0", "DSR≥0.95"]
+    out.append(_md_table(v[cols + ["채택"]]))
+    ad = v[v["adopt"]]
+    sig = v[v["adopt"] & v.get("ci_excludes_0", False)] if "ci_excludes_0" in v else ad
+    out += ["", f"점추정 채택 {len(ad)} 건, 그중 두 부트스트랩 구간이 모두 0 을 넘는 것 {len(sig)} 건. "
+            f"DDG 변형 결정 규칙 행 중 DSR ≥ 0.95 인 자산-행: {int(v['n_dsr_ge_95'].sum()) if 'n_dsr_ge_95' in v else 'n/a'} 개."]
+    k = dec[(dec["ticker"] == "^KQ11") & (dec["freq"] == "D") & (dec["feature_set"] == "ti")
+            & (dec["strategy"].isin(["B&H", "Update"]))]
+    if len(k):
+        k = k.pivot_table(index=["scenario", "variant"], columns="strategy", values=["sharpe_full", "dsr"])
+        k.columns = [f"{b} {a}" for a, b in k.columns]
+        out += ["", "### KOSDAQ 일간 ti (가이드 '판정 기준' 5, 변형별)", "",
+                _md_table(k.map(lambda x: _fmt(x, 3)).reset_index())]
     d = dec[dec["strategy"] != "Best"]
     for fs in ("paper", "ti"):
         sub = d[d["feature_set"] == fs]

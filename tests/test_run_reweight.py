@@ -41,3 +41,13 @@ def test_run_reweight_end_to_end(tmp_path):
     assert set(v["variant"]) == {"ddgda_qlib", "ddgda_lite"} and "near_uniform" in v.columns
     assert (out / "segment_weight_sd.csv").exists() and (out / "weights_ddgda_qlib_D_paper.png").exists()
     assert "판정" in (out / "summary.md").read_text(encoding="utf-8")
+    # 고정 θ · B&H 는 채택 대상이 아니다
+    assert not v[v["strategy"].isin(["B&H"]) | v["strategy"].str.endswith("%")]["adopt"].any()
+    # DSR 은 모든 변형이 같은 시행 기록(시행 수 · SR0)을 쓴다
+    sub = dec[(dec["strategy"] == "plateau") & (dec["scenario"] == "5bp/next_close")]
+    assert sub.groupby("ticker")["n_trials"].nunique().max() == 1
+    assert sub.groupby("ticker")["sr0"].nunique().max() == 1
+    # 저장 결과로 판정만 다시 만들기: 같은 결과
+    before = pd.read_csv(out / "p3_verdict.csv")
+    assert main(["--out", str(out), "--resummarize", "--n-boot", "50", "-q"]) == 0
+    pd.testing.assert_frame_equal(before, pd.read_csv(out / "p3_verdict.csv"))

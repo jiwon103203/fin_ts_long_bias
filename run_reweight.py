@@ -36,8 +36,9 @@ from long_bias.report import _fmt, _md_table
 from long_bias.reweight.baselines import select_half_life
 from long_bias.reweight.ddgda import DDGDAConfig, DDGDAProvider
 from long_bias.schedule import GFExp
-from long_bias.scenarios import (MAIN_SCENARIO, Scenario, evaluate_scenarios, p1_verdict, parse_scenarios)
-from long_bias.stats import MEAN_BLOCK, stationary_bootstrap_diff
+from long_bias.scenarios import (MAIN_SCENARIO, Scenario, evaluate_scenarios, p1_verdict, parse_scenarios,
+                                  refresh_dsr)
+from long_bias.stats import MEAN_BLOCK, read_trials, stationary_bootstrap_diff
 from long_bias.strategy import theta_grid
 
 logger = logging.getLogger("long_bias")
@@ -75,6 +76,9 @@ def parse_args(argv=None):
     p.add_argument("--n-jobs", type=int, default=os.cpu_count() or 1)
     p.add_argument("--smoke", action="store_true", help="자산 2개 (SPY, ^KS11), 평가 2015–2017, 시드 2, 나무 200")
     p.add_argument("--no-plots", action="store_true")
+    p.add_argument("--resummarize", action="store_true",
+                   help="학습 · 평가 없이 --out 의 저장 결과(decision_summary, strategy_returns, trials.jsonl, ...)로 "
+                        "DSR · 판정 · summary.md 만 다시 만든다")
     p.add_argument("-q", "--quiet", action="store_true")
     a = p.parse_args(argv)
     bad = [v for v in a.variants if v not in VARIANTS]
@@ -107,6 +111,8 @@ def main(argv=None) -> int:
     a = parse_args(argv)
     logging.basicConfig(level=logging.WARNING if a.quiet else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
+    if a.resummarize:
+        return resummarize(a.out, a.n_boot)
     os.makedirs(a.out, exist_ok=True)
     tickers = a.tickers or UNIVERSES[a.universe]
     lgbm = {} if a.n_estimators is None else {"n_estimators": a.n_estimators}
@@ -190,6 +196,8 @@ def main(argv=None) -> int:
 
     dec = pd.concat([t["decision_summary"] for t in all_tabs], ignore_index=True)
     rets = pd.concat([t["strategy_returns"] for t in all_tabs], ignore_index=True)
+    # 모든 변형의 DSR 을 최종 시행 기록(모든 변형의 시행 합) 기준으로 맞춘다
+    dec = refresh_dsr(dec, rets, read_trials(trials_path))
     thy = pd.concat([t["theta_yearly"] for t in all_tabs], ignore_index=True)
     dec.to_csv(os.path.join(a.out, "decision_summary.csv"), index=False)
     rets.to_csv(os.path.join(a.out, "strategy_returns.csv.gz"), index=False)
@@ -233,6 +241,34 @@ def main(argv=None) -> int:
 # 판정 · 리포트
 # ---------------------------------------------------------------------------
 
+def resummarize(out: str, n_boot: int = 2000) -> int:
+    """저장된 결과만으로 DSR(최종 시행 기록 기준) · P1/P3 판정 · summary.md 를 다시 만든다 (학습 · 평가 없음)."""
+    dec = pd.read_csv(os.path.join(out, "decision_summary.csv"))
+    rets = pd.read_csv(os.path.join(out, "strategy_returns.csv.gz"), parse_dates=["date"])
+    wpath = os.path.join(out, "segment_weight_sd.csv")
+    wstd = pd.read_csv(wpath) if os.path.exists(wpath) else pd.DataFrame()
+    with open(os.path.join(out, "run_config.json"), encoding="utf-8") as f:
+        config = json.load(f)
+    tpath = os.path.join(out, "timings.json")
+    timings = json.load(open(tpath, encoding="utf-8")) if os.path.exists(tpath) else {}
+    dec = refresh_dsr(dec, rets, read_trials(os.path.join(out, "trials.jsonl")))
+    dec.to_csv(os.path.join(out, "decision_summary.csv"), index=False)
+    main_name = Scenario(*MAIN_SCENARIO).name
+    p1_verdict(dec, rets, scenario=main_name, n_boot=n_boot).to_csv(os.path.join(out, "p1_verdict.csv"), index=False)
+    p3v = p3_verdict(dec, rets, wstd, main_name, n_boot)
+    p3v.to_csv(os.path.join(out, "p3_verdict.csv"), index=False)
+    names = config.get("scenarios", [main_name])
+    order = [main_name] + [n for n in names if n != main_name]
+    write_reweight_summary(os.path.join(out, "summary.md"), dec, p3v, wstd, config, order, timings)
+    print(f"결과: {out}/summary.md (resummarize)")
+    return 0
+
+
+def is_decision_rule(strategy: str) -> bool:
+    """P3 채택 비교 대상: Update 와 P1 결정 규칙. B&H · 고정 θ(예 '50%') · Best(사후 선택)는 제외."""
+    return strategy not in ("B&H", "Best") and not str(strategy).endswith("%")
+
+
 def p3_verdict(dec: pd.DataFrame, rets: pd.DataFrame, wstd: pd.DataFrame, scenario: str, n_boot: int = 2000
                ) -> pd.DataFrame:
     """규칙 · 특징 묶음마다: 변형별 자산 평균 Sharpe(전체 구간), DDG − rr_m · DDG − gfexp_m 의 자산 공동 부트스트랩 구간,
@@ -265,7 +301,12 @@ def p3_verdict(dec: pd.DataFrame, rets: pd.DataFrame, wstd: pd.DataFrame, scenar
             w = wstd[(wstd["variant"] == v) & (wstd["freq"] == freq) & (wstd["feature_set"] == fs)] if len(wstd) else wstd
             row["weight_sd_median"] = float(w["weight_sd"].median()) if len(w) else np.nan
             row["near_uniform"] = bool(row["weight_sd_median"] < 0.05) if np.isfinite(row["weight_sd_median"]) else True
-            row["adopt"] = bool(all(beats) and not row["near_uniform"])
+            dv = g[g["variant"] == v]["dsr"] if "dsr" in g else pd.Series(dtype=float)
+            row["n_assets"] = int(g[g["variant"] == v]["ticker"].nunique())
+            row["n_dsr_ge_95"] = int((dv >= 0.95).sum())
+            row["ci_excludes_0"] = bool(all(np.isfinite(row.get(f"vs_{ref}_lo", np.nan)) and row[f"vs_{ref}_lo"] > 0
+                                            for ref in ("rr_m", "gfexp_m")))
+            row["adopt"] = bool(is_decision_rule(st) and all(beats) and not row["near_uniform"])
             rows.append(row)
     return pd.DataFrame(rows)
 
@@ -280,8 +321,10 @@ def write_reweight_summary(path, dec, p3v, wstd, config, scenarios, timings):
             v[c] = v[c].map(lambda x: _fmt(x, 3))
         v["weight_sd_median"] = v["weight_sd_median"].map(lambda x: _fmt(x, 3))
         out += ["", f"## 판정 (주 시나리오 {scenarios[0] if scenarios else ''}, 가이드 '판정 기준' 2 · 3)", "",
-                "adopt = DDG 변형의 자산 평균 Sharpe 가 rr_m 과 gfexp_m 을 모두 넘고, 가중치 표준편차 중앙값 ≥ 0.05. "
-                "구간은 자산 공동 정상 블록 부트스트랩의 자산 평균 Sharpe 차이 95% 구간.", "", _md_table(v)]
+                "adopt = 결정 규칙(Update · P1 규칙; B&H · 고정 θ 제외)에서 DDG 변형의 자산 평균 Sharpe 가 rr_m 과 "
+                "gfexp_m 을 모두 넘고, 가중치 표준편차 중앙값 ≥ 0.05. 구간은 자산 공동 정상 블록 부트스트랩의 자산 평균 "
+                "Sharpe 차이 95% 구간, ci_excludes_0 = 두 구간 하한이 모두 0 초과. n_dsr_ge_95 = DSR ≥ 0.95 인 자산 수 "
+                "(DSR 은 모든 변형의 시행을 합친 최종 시행 기록 기준).", "", _md_table(v)]
     for sc in scenarios:
         s = dec[(dec["scenario"] == sc) & (dec["strategy"] != "Best")]
         if s.empty:

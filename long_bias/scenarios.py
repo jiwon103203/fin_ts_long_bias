@@ -123,8 +123,7 @@ def _add_dsr_and_bootstrap(summary: pd.DataFrame, returns: pd.DataFrame, trials:
         # 시행 간 기간 Sharpe 분산: 같은 자산 · 주기 · 특징 묶음의 모든 시행 행
         tr = trials[(trials["freq"] == freq) & (trials["feature_set"] == fs) & (trials["ticker"] == tk)] \
             if not trials.empty else pd.DataFrame()
-        srs = (tr["sharpe_full"].to_numpy(float) / np.sqrt(periods)) if len(tr) else np.array([])
-        V = float(np.var(srs, ddof=1)) if len(srs) > 1 else 0.0
+        V = trial_sharpe_var(tr, periods)
         sub = returns[(returns["variant"] == variant) & (returns["scenario"] == scen) & (returns["freq"] == freq)
                       & (returns["feature_set"] == fs) & (returns["ticker"] == tk)]
         piv = sub.pivot(index="date", columns="strategy", values="excess")
@@ -140,6 +139,40 @@ def _add_dsr_and_bootstrap(summary: pd.DataFrame, returns: pd.DataFrame, trials:
                 b = stationary_bootstrap_diff(piv[st].to_numpy(), piv[ref].to_numpy(), MEAN_BLOCK[freq], n_boot,
                                               seed=0, periods=periods)
                 out.loc[idx, [f"{pre}_diff", f"{pre}_lo", f"{pre}_hi", f"{pre}_p"]] = [b["diff"], b["lo"], b["hi"], b["p"]]
+    return out
+
+
+def trial_sharpe_var(tr: pd.DataFrame, periods: float) -> float:
+    """시행 간 기간 Sharpe 분산. 성과가 없는 시행 행(예: 반감기 선택처럼 시행 수만 더하는 행)의 NaN 은 뺀다:
+    NaN 이 섞이면 분산이 NaN → SR0 = 0 이 되어 DSR 이 부풀려진다."""
+    if tr is None or tr.empty or "sharpe_full" not in tr:
+        return 0.0
+    srs = tr["sharpe_full"].to_numpy(float) / np.sqrt(periods)
+    srs = srs[np.isfinite(srs)]
+    return float(np.var(srs, ddof=1)) if len(srs) > 1 else 0.0
+
+
+def refresh_dsr(summary: pd.DataFrame, returns: pd.DataFrame, trials: pd.DataFrame) -> pd.DataFrame:
+    """DSR · SR0 · 시행 수만 주어진 (최종) 시행 기록으로 다시 계산한다. 여러 변형을 차례로 평가하면 앞 변형은 그때까지의
+    시행 수만 보므로, 모든 행을 같은 시행 기록 기준으로 맞출 때 쓴다. 부트스트랩 열은 건드리지 않는다."""
+    if summary.empty:
+        return summary
+    out = summary.copy()
+    gkeys = ["variant", "scenario", "freq", "feature_set", "ticker"]
+    for (variant, scen, freq, fs, tk), g in out.groupby(gkeys, sort=False):
+        periods = PERIODS_PER_YEAR[freq]
+        N = n_trials(trials, freq, fs)
+        tr = trials[(trials["freq"] == freq) & (trials["feature_set"] == fs) & (trials["ticker"] == tk)] \
+            if not trials.empty else pd.DataFrame()
+        V = trial_sharpe_var(tr, periods)
+        sub = returns[(returns["variant"] == variant) & (returns["scenario"] == scen) & (returns["freq"] == freq)
+                      & (returns["feature_set"] == fs) & (returns["ticker"] == tk)]
+        piv = sub.pivot(index="date", columns="strategy", values="excess")
+        for idx, row in g.iterrows():
+            if row["strategy"] not in piv.columns:
+                continue
+            d = deflated_sharpe(piv[row["strategy"]].to_numpy(), N, V)
+            out.loc[idx, ["dsr", "sr0", "n_trials"]] = [d["dsr"], d["sr0"], N]
     return out
 
 

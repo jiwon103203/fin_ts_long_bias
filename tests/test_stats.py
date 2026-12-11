@@ -109,3 +109,13 @@ def test_run_with_rules_end_to_end(tmp_path):
     m = s.merge(d0, on=["freq", "feature_set", "ticker", "strategy"], suffixes=("", "_d"))
     np.testing.assert_allclose(m["avg_sharpe"], m["avg_sharpe_d"])
     json.load(open(out / "rule_info.json", encoding="utf-8"))
+
+
+def test_trial_variance_ignores_rows_without_performance():
+    """시행 수만 더하는 행(성과 NaN)이 있어도 SR0 가 0 으로 무너지지 않는다."""
+    from long_bias.scenarios import trial_sharpe_var
+    tr = pd.DataFrame({"sharpe_full": [0.2, 0.5, 0.35, np.nan]})
+    v = trial_sharpe_var(tr, 252)
+    assert np.isfinite(v) and v > 0
+    np.testing.assert_allclose(v, np.var(np.array([0.2, 0.5, 0.35]) / np.sqrt(252), ddof=1))
+    assert trial_sharpe_var(pd.DataFrame({"sharpe_full": [np.nan]}), 252) == 0.0

@@ -146,3 +146,18 @@
   1,021초(4코어). 채택 기준을 모두 채운 조합 없음. 표는 `results/upgrade_p1_p3/summary.md`.
 - P3 스모크(`run_reweight.py --smoke`): 학습 캐시 없이 2분 55초(4코어 CPU), 캐시가 있으면 2분 7초.
 - 시드 20 재확인(S10-4)은 기준을 충족한 조합만 대상이라 P1 에서는 돌릴 것이 없습니다.
+- P3 전체(`python run_reweight.py --out out/reweight --n-jobs 4`, 9개 자산 일간 · paper · ti · 시드 5): 12,287초(4코어 CPU,
+  GPU 없음). 학습 시간 rr_y 148초, rr_m 1,647초, gfexp_m 5,131초(반감기 3개), ddgda_qlib 2,110초(메타 학습 그룹당 2~3분),
+  ddgda_lite 689초.
+- DSR 수정: 첫 실행의 `decision_summary.csv` 에서 DDG 변형만 DSR 중앙값이 0.9 로 높았습니다. gfexp_m 반감기 선택을 시행 수에
+  넣는 행(성과 열이 NaN)이 trials.jsonl 에 들어간 뒤로 시행 간 Sharpe 분산이 NaN → SR0 = 0 이 되었기 때문입니다.
+  `trial_sharpe_var` 가 NaN 을 빼도록 고쳤고(테스트 추가), 변형을 차례로 평가하며 앞 변형이 그때까지의 시행 수만 보던 것도
+  `refresh_dsr` 로 최종 시행 기록 기준으로 맞췄습니다. 학습 · 평가 없이 `run_reweight.py --out out/reweight --resummarize`
+  로 다시 계산했습니다(18분, 부트스트랩 포함).
+- P3 판정: 고정 θ(50%) · B&H 는 채택 대상에서 뺐습니다(결정 규칙만 비교). 점추정 채택 5건(ti: ddgda_qlib Update · ramp ·
+  hedge, paper: aci 두 변형), 차이 +0.001~+0.007, 두 부트스트랩 구간이 모두 0 을 넘는 행 0건, DSR ≥ 0.95 자산 0개. 가중치
+  표준편차 중앙값 qlib 0.22 · 0.26, lite 0.13 · 0.11 (paper · ti) 로 균등 가중은 아닙니다. 결론: DDG-DA 효과 없음.
+- 시드 20 재확인(S10-4): 점추정 채택 행이 있으나 구간이 모두 0 을 포함해 결론을 바꿀 가능성이 낮고, 이 환경(4코어 CPU)에서
+  ti 한 묶음만 해도 약 5시간이라 돌리지 않았습니다. GPU 머신에서 다음으로 확인할 수 있습니다:
+  `python run_reweight.py --variants rr_m,gfexp_m,ddgda_qlib --feature-sets ti --seeds 20 --out out/reweight_s20`
+  (paper aci 까지 보려면 `--feature-sets paper,ti --variants rr_m,gfexp_m,ddgda_qlib,ddgda_lite`).
