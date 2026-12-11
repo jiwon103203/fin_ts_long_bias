@@ -24,6 +24,7 @@ from long_bias.data import FREQS, PERIODS_PER_YEAR, UNIVERSES, load_prices, resa
 from long_bias.execution import EXEC_MODES, attach_rf, count_open_fallback
 from long_bias.features import FEATURE_SETS, make_dataset
 from long_bias.predict import BOUNDARIES, WindowConfig, run_rolling
+from long_bias.schedule import RETRAIN_FREQS, parse_reweight
 from long_bias.report import (STRATEGY_LABELS, feature_set_comparison, improvement_table, paper_check,
                               plot_equity, plot_sharpe_by_threshold, plot_strategy_bars, write_summary)
 from long_bias.calibration import CALIB_METHODS
@@ -83,6 +84,11 @@ def parse_args(argv=None):
                         "Sharpe 는 초과수익으로 낸다")
     g.add_argument("--rf-map", default=None, help='자산별 금리 지역 덮어쓰기, 예 "EWJ=us,KOSPI=kr"')
 
+    g.add_argument("--retrain", choices=RETRAIN_FREQS, default="Y",
+                   help="재학습 주기: Y = 매년 (기본, 논문), Q = 분기, M = 월 (평가 행은 같다)")
+    g.add_argument("--reweight", default="none",
+                   help="학습 샘플 가중치: none (기본) 또는 gfexp:H (반감기 H 년 지수 망각). DDG-DA 는 run_reweight.py")
+
     g = p.add_argument_group("P1 결정 계층 (UPGRADE)")
     g.add_argument("--decision-rules", type=_csv_list, default=[],
                    help="추가할 결정 규칙: " + ",".join(DECISION_RULES) + " (기본 없음 = 기존 네 전략만)")
@@ -140,6 +146,8 @@ def main(argv=None) -> int:
               "theta": f"{a.theta_min}-{a.theta_max}%/{a.theta_step}", "update_first": a.update_first,
               "update_lookback": a.update_lookback, "update_metric": a.update_metric,
               "cost_bps": a.cost_bps, "delay": a.delay, "exec": a.exec_mode, "rf": a.rf, "rf_map": a.rf_map}
+    if a.retrain != "Y" or a.reweight != "none":
+        config.update({"retrain": a.retrain, "reweight": a.reweight})
     if a.decision_rules or a.calib != "none" or a.decision_on != "seed":
         config["decision"] = decision.to_dict()
     with open(os.path.join(a.out, "run_config.json"), "w", encoding="utf-8") as f:
@@ -162,7 +170,9 @@ def main(argv=None) -> int:
                             ds.index[0].date(), ds.index[-1].date(), len(cols))
 
     cache = None if a.no_cache else (a.cache_dir or os.path.join(a.out, "cache"))
-    preds = run_rolling(jobs, cfg, n_jobs=a.n_jobs, cache_dir=cache)
+    provider = parse_reweight(a.reweight)
+    preds = run_rolling(jobs, cfg, n_jobs=a.n_jobs, cache_dir=cache, retrain_freq=a.retrain,
+                        weight_provider=None if provider.name == "uniform" else provider)
     logger.info("training done in %.0fs", time.time() - t0)
     attach_rf(preds, a.rf, a.rf_map)
     use_rf = a.rf.strip().lower() != "none"

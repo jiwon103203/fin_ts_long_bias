@@ -84,3 +84,17 @@
     자산 합계 기준 1 − Σ회전율(규칙) / Σ회전율(Update), 자산 수 기준은 ⌈⅔·자산 수⌉ (9개면 6개).
 - 테스트: DSR 식 대조(scipy) · N=1 이면 PSR · 블록 길이 · 같은 수익이면 차이 0 · 평균 이동 검출 · 다자산 NaN · 시행 중복 제거 ·
   규칙 6개 × 시나리오 3개 전체 실행. 전체 95 passed, 1 skipped.
+
+## S6. P3-1 재학습 일정 · 가중치 경로 (`long_bias/schedule.py`, `long_bias/predict.py`)
+
+- `periods`, `train_mask`, 가중치 공급자 `Uniform` · `GFExp(half_life_years)`, `normalize_weights`, `weight_hash`.
+- `run_rolling(..., retrain_freq="Y"|"Q"|"M", weight_provider=None)`, `fit_predict(..., sample_weight=None)`,
+  `_task_key(..., schedule=None)`.
+- 새 CLI: `--retrain {Y,Q,M}`, `--reweight {none,gfexp:H}`.
+- 결정
+  - 연 1회 · 가중치 없음은 기존 코드 경로를 그대로 타서 캐시 키도 같습니다(기존 `out/long_bias/cache` 를 그대로 씀).
+    그 밖에는 캐시 키에 {재학습 주기, 공급자 이름, sample_weight sha1} 을 더합니다.
+  - Uniform 은 sample_weight 를 넘기지 않습니다. 평균 1 로 정규화한 1 벡터를 넘겨도 결과가 같음을 테스트로 확인했습니다.
+  - GFExp 의 나이는 (기간 시작 − 목표 날짜) / 365.25 년입니다.
+- 테스트: Y + Uniform == 기존 결과(비트 단위) / Y 기간 = split_masks / Q · M 기간의 평가 행 합집합 == 기존 평가 행, 기간끼리
+  겹치지 않음 / 모든 학습 행의 목표 날짜 < 기간 시작 / 가중치 · 일정이 바뀌면 캐시 키가 바뀜. 전체 102 passed, 1 skipped.
