@@ -27,3 +27,16 @@
   - rf 가 있으면 Sharpe(연도별 · 전체 구간 · Update 의 pooled 선택)만 초과수익으로 내고, 수익배수 · CAGR · MDD 는 총수익입니다.
   - accuracy 는 0/1 신호면 기존 식 그대로, 실수 비중이면 비중 ≥ 0.5 를 상승 예측으로 봅니다.
 - 테스트: 43 passed, 1 skipped (실제 데이터 회귀는 `LONG_BIAS_REAL_REGRESSION=1` 로 따로 통과).
+
+## S2. P1-2 보정 (`long_bias/calibration.py`)
+
+- API: `calibrate(ps, method, target="y", min_obs=750, rank_window=250, on="seed", return_interval=False)`,
+  `calibration_report(ps, cal, method)` (연도별 ECE · 로그손실 · Brier 보정 전 · 후), `venn_abers`, `rolling_rank`.
+- 결정
+  - 로지스틱(platt · beta)은 sklearn 판마다 벌점 인자가 바뀌어 무벌점 IRLS 로 직접 풉니다.
+  - Venn-Abers 는 `venn-abers` 패키지 없이 isotonic 두 번으로 구현했고, 시험 점수를 소수 셋째 자리로 묶어 고유값마다 풉니다.
+  - rolling_rank 는 직전 예측이 `rank_window` 개 미만인 행만 항등입니다(일간이면 사실상 첫 평가 연도).
+  - return_map 은 과거 표본이 `min_obs` 미만이면 선형(기울기 음수면 상수 평균)이고, 첫 평가 연도는 기대수익 0(ev_band 는 현금 유지)입니다.
+    return_map 은 대상이 R 이라 주간 · 월간에도 허용합니다. 그 밖의 주간 · 월간 요청(isotonic · venn_abers · rolling_rank)은 경고 후 platt.
+- 테스트: 미래 연도 교란 불변(6개 방법) · 첫 해 항등 · 항등 보정 = 기존 결과 · isotonic 단조와 platt 대체 · p0 ≤ p ≤ p1 ·
+  rolling_rank 인과성 · seedmean 모양 · 리포트. 전체 59 passed, 1 skipped.
