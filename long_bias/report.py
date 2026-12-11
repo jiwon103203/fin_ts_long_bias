@@ -279,3 +279,92 @@ def write_summary(path: str, summary: pd.DataFrame, improvement: pd.DataFrame, c
                 "", _md_table(c[["ticker", "strategy", "θ", "return (paper)", "Sharpe (paper)"]])]
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
+
+
+# ---------------------------------------------------------------------------
+# UPGRADE P1-5: 실행 시나리오별 전략 표 · θ 경로
+# ---------------------------------------------------------------------------
+
+def scenario_table(dec: pd.DataFrame, freq: str, feature_set: str, scenario: str) -> pd.DataFrame:
+    """열: Sharpe(논문식 · 전체 구간), CAGR, MDD, 연간 회전율, 평균 비중, θ 표준편차, DSR, B&H 대비 부트스트랩 구간."""
+    sub = dec[(dec["freq"] == freq) & (dec["feature_set"] == feature_set) & (dec["scenario"] == scenario)
+              & (dec["strategy"] != "Best")]
+    rows = []
+    for _, r in sub.iterrows():
+        rows.append({"asset": r["ticker"], "strategy": r["strategy"],
+                     "Sharpe (avg / full)": f"{_fmt(r['avg_sharpe'])} / {_fmt(r['sharpe_full'])}",
+                     "CAGR": f"{r['cagr'] * 100:.1f}%", "MDD": f"{r['mdd'] * 100:.1f}%",
+                     "turnover/yr": _fmt(r["trades_per_year"], 1), "avg weight": _fmt(r["frac_long"], 2),
+                     "θ sd": "" if pd.isna(r.get("theta_sd")) else f"{r['theta_sd'] * 100:.1f}%p",
+                     "DSR": _fmt(r.get("dsr"), 2),
+                     "vs B&H ΔSharpe [95%]": "" if pd.isna(r.get("bh_diff")) else
+                     f"{r['bh_diff']:+.2f} [{r['bh_lo']:+.2f}, {r['bh_hi']:+.2f}]",
+                     "vs Update ΔSharpe [95%]": "" if pd.isna(r.get("upd_diff")) else
+                     f"{r['upd_diff']:+.2f} [{r['upd_lo']:+.2f}, {r['upd_hi']:+.2f}]"})
+    return pd.DataFrame(rows)
+
+
+def theta_turnover_table(theta_yearly: pd.DataFrame, freq: str, feature_set: str, scenario: str) -> pd.DataFrame:
+    sub = theta_yearly[(theta_yearly["freq"] == freq) & (theta_yearly["feature_set"] == feature_set)
+                       & (theta_yearly["scenario"] == scenario)]
+    if sub.empty:
+        return pd.DataFrame()
+    g = sub.groupby(["ticker", "strategy"], sort=False)
+    out = g.agg(theta_mean=("theta", "mean"), theta_sd=("theta", "std"), turnover=("turnover", "mean")).reset_index()
+    out["θ mean"] = out["theta_mean"].map(lambda v: "" if pd.isna(v) else f"{v * 100:.1f}%")
+    out["θ sd across years"] = out["theta_sd"].map(lambda v: "" if pd.isna(v) else f"{v * 100:.1f}%p")
+    out["turnover/yr"] = out["turnover"].map(lambda v: f"{v:.1f}")
+    return out[["ticker", "strategy", "θ mean", "θ sd across years", "turnover/yr"]].rename(columns={"ticker": "asset"})
+
+
+def plot_theta_paths(theta_yearly: pd.DataFrame, freq: str, feature_set: str, scenario: str, path: str) -> None:
+    sub = theta_yearly[(theta_yearly["freq"] == freq) & (theta_yearly["feature_set"] == feature_set)
+                       & (theta_yearly["scenario"] == scenario) & theta_yearly["theta"].notna()
+                       & ~theta_yearly["strategy"].isin(["B&H", "50%"])]
+    if sub.empty:
+        return
+    plt = _plt()
+    tickers = list(dict.fromkeys(sub["ticker"]))
+    rows, cols = _grid(len(tickers))
+    fig, axes = plt.subplots(rows, cols, figsize=(5.6 * cols, 3.4 * rows), squeeze=False)
+    for ax, t in zip(axes.flat, tickers):
+        g = sub[sub["ticker"] == t]
+        for st, gg in g.groupby("strategy", sort=False):
+            ax.plot(gg["year"], gg["theta"] * 100, marker="o", ms=2.5, lw=1.8 if st == "Update" else 1.0,
+                    color="red" if st == "Update" else None, label=st)
+        ax.set_title(label(t), fontsize=9)
+        ax.set_ylabel("θ (%)")
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=6, ncol=2)
+    for ax in axes.flat[len(tickers):]:
+        ax.set_visible(False)
+    fig.suptitle(f"Yearly mean θ by rule ({freq}, {feature_set}, {scenario})", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(path, dpi=110)
+    plt.close(fig)
+
+
+def decision_section(dec: pd.DataFrame, theta_yearly: pd.DataFrame, verdict: pd.DataFrame | None,
+                     freqs: Sequence[str], feature_sets: Sequence[str], scenarios: Sequence[str]) -> List[str]:
+    out = ["", "## 실행 시나리오별 전략 표 (UPGRADE P1)", "",
+           "Sharpe avg = 연도별 Sharpe 평균(논문식), full = 평가 구간 전체. turnover/yr = 연간 |Δ비중| 합. "
+           "DSR = Deflated Sharpe (시행 수 = 같은 주기 · 특징 묶음의 고유 설정 수). ΔSharpe = 전체 구간 Sharpe 차이와 "
+           "정상 블록 부트스트랩 95% 구간 (시드 평균 수익 경로)."]
+    if verdict is not None and len(verdict):
+        v = verdict.copy()
+        for c in ("turnover_cut",):
+            v[c] = v[c].map(lambda x: "" if pd.isna(x) else f"{x * 100:+.0f}%")
+        for c in ("mean_sharpe_diff", "ci_lo", "ci_hi"):
+            v[c] = v[c].map(lambda x: _fmt(x, 3))
+        out += ["", "### 판정 (주 시나리오, 가이드 '판정 기준' 1)", "", _md_table(v)]
+    for freq in freqs:
+        for fs in feature_sets:
+            for sc in scenarios:
+                tab = scenario_table(dec, freq, fs, sc)
+                if len(tab):
+                    out += ["", f"### {FREQ_NAMES[freq]} · {fs} · {sc}", "", _md_table(tab)]
+            for sc in scenarios[:1]:
+                tt = theta_turnover_table(theta_yearly, freq, fs, sc)
+                if len(tt):
+                    out += ["", f"#### 규칙별 θ 경로 · 회전율 ({FREQ_NAMES[freq]} · {fs} · {sc})", "", _md_table(tt)]
+    return out

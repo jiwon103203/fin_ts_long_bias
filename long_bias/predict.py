@@ -27,7 +27,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -92,36 +92,46 @@ def split_masks(ds: pd.DataFrame, year: int, train_years: int, boundary: str) ->
     return train, test
 
 
-def _task_key(X_tr: np.ndarray, y_tr: np.ndarray, X_te: np.ndarray, params: Dict, seeds: Sequence[int]) -> str:
+def _task_key(X_tr: np.ndarray, y_tr: np.ndarray, X_te: np.ndarray, params: Dict, seeds: Sequence[int],
+              schedule: Optional[Dict] = None) -> str:
+    """학습 X · y, 평가 X, 파라미터, 시드의 해시. ``schedule`` (재학습 주기 · 가중치 공급자 이름 · sample_weight sha1)은
+    기본(연 1회 · 가중치 없음)이 아닐 때만 넣는다 → 기존 캐시 키는 그대로다."""
     h = hashlib.sha1()
     for a in (X_tr, y_tr, X_te):
         a = np.ascontiguousarray(a)
         h.update(str(a.shape).encode())
         h.update(a.tobytes())
     h.update(json.dumps({"params": params, "seeds": list(seeds)}, sort_keys=True).encode())
+    if schedule:
+        h.update(json.dumps(schedule, sort_keys=True).encode())
     return h.hexdigest()[:20]
 
 
-def fit_predict(X_tr: np.ndarray, y_tr: np.ndarray, X_te: np.ndarray, params: Dict, seeds: Sequence[int]
-                ) -> np.ndarray:
-    """시드마다 LightGBM 을 학습해 평가 표본의 상승 확률을 낸다. 모양 (시드 수, 평가 표본 수)."""
+def fit_predict(X_tr: np.ndarray, y_tr: np.ndarray, X_te: np.ndarray, params: Dict, seeds: Sequence[int],
+                sample_weight: Optional[np.ndarray] = None) -> np.ndarray:
+    """시드마다 LightGBM 을 학습해 평가 표본의 상승 확률을 낸다. 모양 (시드 수, 평가 표본 수).
+
+    ``sample_weight`` 는 학습창 안에서 평균 1 로 정규화해서 넘긴다 (min_child_samples · 헤시안 하한이 크기에 반응)."""
     from lightgbm import LGBMClassifier
 
     out = np.empty((len(seeds), len(X_te)))
     for i, s in enumerate(seeds):
         model = LGBMClassifier(objective="binary", random_state=s, n_jobs=1, verbose=-1, **params)
-        model.fit(X_tr, y_tr)
+        if sample_weight is None:
+            model.fit(X_tr, y_tr)
+        else:
+            model.fit(X_tr, y_tr, sample_weight=sample_weight)
         out[i] = model.predict_proba(X_te)[:, 1]
     return out
 
 
-def _run_task(X_tr, y_tr, X_te, params, seeds, cache_path):
+def _run_task(X_tr, y_tr, X_te, params, seeds, cache_path, sample_weight=None):
     if cache_path and os.path.exists(cache_path):
         try:
             return np.load(cache_path)
         except Exception:  # 깨진 캐시는 다시 계산
             pass
-    probs = fit_predict(X_tr, y_tr, X_te, params, seeds)
+    probs = fit_predict(X_tr, y_tr, X_te, params, seeds, sample_weight)
     if cache_path:
         tmp = f"{cache_path}.{os.getpid()}.tmp.npy"
         np.save(tmp, probs)
@@ -142,11 +152,24 @@ class PredictionSet:
     prob: np.ndarray
     n_train: Dict[int, int]
     boundary: str
+    # UPGRADE P1-1: 체결 · 무위험금리용 (없으면 None)
+    feat_dates: Optional[pd.DatetimeIndex] = None
+    ret_on: Optional[np.ndarray] = None
+    ret_id: Optional[np.ndarray] = None
+    rf: Optional[np.ndarray] = None
 
 
-def run_rolling(jobs: Sequence[Dict], cfg: WindowConfig, n_jobs: int = 1, cache_dir: str | None = None
-                ) -> List[PredictionSet]:
-    """``jobs`` = [{ticker, freq, feature_set, ds, cols, data_start}, ...]. 모든 (job, 평가 연도) 를 병렬로 학습한다."""
+def run_rolling(jobs: Sequence[Dict], cfg: WindowConfig, n_jobs: int = 1, cache_dir: str | None = None,
+                retrain_freq: str = "Y", weight_provider=None) -> List[PredictionSet]:
+    """``jobs`` = [{ticker, freq, feature_set, ds, cols, data_start}, ...]. 모든 (job, 평가 기간) 을 병렬로 학습한다.
+
+    ``retrain_freq`` ∈ {Y, Q, M} (UPGRADE P3-1): 평가 연도 안에서 기간마다 다시 학습한다. 평가 행 집합은 주기와 무관하게
+    기존 연도 test 마스크와 같다. ``weight_provider`` (``schedule.Uniform`` · ``GFExp`` · ``DDGDAProvider``)가 주는 학습
+    샘플 가중치는 학습창 안에서 평균 1 로 정규화한다. 연 1회 · 가중치 없음이면 기존 경로 · 캐시 키와 같다."""
+    from .schedule import normalize_weights, periods, train_mask, weight_hash
+
+    provider_name = getattr(weight_provider, "name", "uniform") if weight_provider is not None else "uniform"
+    legacy = retrain_freq == "Y" and provider_name == "uniform"
     params = cfg.model_params()
     seeds = cfg.seeds
     if cache_dir:
@@ -161,12 +184,27 @@ def run_rolling(jobs: Sequence[Dict], cfg: WindowConfig, n_jobs: int = 1, cache_
             tr, te = split_masks(ds, year, cfg.train_years, boundary)
             if tr.sum() == 0 or te.sum() == 0:
                 continue
-            key = _task_key(X[tr], y[tr], X[te], params, seeds)
-            path = os.path.join(cache_dir, f"{key}.npy") if cache_dir else None
-            tasks.append((X[tr], y[tr], X[te], params, seeds, path))
-            meta.append((j, year, te, int(tr.sum()), boundary))
-    cached = sum(1 for t in tasks if t[-1] and os.path.exists(t[-1]))
-    logger.info("rolling windows: %d tasks (%d cached) × %d seeds, n_jobs=%d", len(tasks), cached, len(seeds), n_jobs)
+            if legacy:
+                key = _task_key(X[tr], y[tr], X[te], params, seeds)
+                path = os.path.join(cache_dir, f"{key}.npy") if cache_dir else None
+                tasks.append((X[tr], y[tr], X[te], params, seeds, path))
+                meta.append((j, year, te, int(tr.sum()), boundary))
+                continue
+            for p_start, te_p in periods(ds, year, retrain_freq, te):
+                tr_p = train_mask(ds, p_start, cfg.train_years, boundary)
+                if tr_p.sum() == 0:
+                    continue
+                w = None
+                if weight_provider is not None:
+                    w = normalize_weights(weight_provider.weights_for(job["ticker"], ds.index[tr_p], p_start))
+                sched = {"retrain": retrain_freq, "provider": provider_name, "weights": weight_hash(w)}
+                key = _task_key(X[tr_p], y[tr_p], X[te_p], params, seeds, sched)
+                path = os.path.join(cache_dir, f"{key}.npy") if cache_dir else None
+                tasks.append((X[tr_p], y[tr_p], X[te_p], params, seeds, path, w))
+                meta.append((j, year, te_p, int(tr_p.sum()), boundary))
+    cached = sum(1 for t in tasks if t[5] and os.path.exists(t[5]))
+    logger.info("rolling windows: %d tasks (%d cached) × %d seeds, n_jobs=%d, retrain=%s, weights=%s", len(tasks), cached,
+                len(seeds), n_jobs, retrain_freq, provider_name)
     results = Parallel(n_jobs=n_jobs, verbose=5 if logger.isEnabledFor(logging.INFO) else 0)(
         delayed(_run_task)(*t) for t in tasks)
 
@@ -185,6 +223,9 @@ def run_rolling(jobs: Sequence[Dict], cfg: WindowConfig, n_jobs: int = 1, cache_
             ret=ds["target_ret"].to_numpy(dtype=float)[idx],
             y=ds["y"].to_numpy(dtype=int)[idx],
             prob=np.concatenate([p for *_, p in parts], axis=1),
-            n_train={year: n_tr for year, _, n_tr, _, _ in parts},
-            boundary=parts[0][3]))
+            n_train={year: max(n for yy, _, n, _, _ in parts if yy == year) for year, _, _, _, _ in parts},
+            boundary=parts[0][3],
+            feat_dates=pd.DatetimeIndex(ds["feat_date"].to_numpy()[idx]),
+            ret_on=ds["ret_on"].to_numpy(dtype=float)[idx] if "ret_on" in ds else None,
+            ret_id=ds["ret_id"].to_numpy(dtype=float)[idx] if "ret_id" in ds else None))
     return out

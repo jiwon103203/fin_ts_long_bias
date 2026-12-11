@@ -1,0 +1,19 @@
+{
+  "name": "ddgda_qlib",
+  "seg": "M",
+  "H": 30,
+  "loss": "ic",
+  "retrain": "M",
+  "proxy": "ridge",
+  "alpha": 0.01,
+  "clip_weight": 2.0,
+  "clip": "tanh",
+  "mix_lambda": 0.0,
+  "meta_train_years": 5,
+  "embargo_days": 2,
+  "n_meta_seeds": 5,
+  "epochs": 30,
+  "lr": 0.001,
+  "val_frac": 0.2,
+  "meta_only": []
+}

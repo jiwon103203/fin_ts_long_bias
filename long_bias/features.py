@@ -58,7 +58,9 @@ def build_features(df: pd.DataFrame, feature_set: str, ti_windows: Sequence[int]
 
 def make_dataset(df: pd.DataFrame, feature_set: str, ti_windows: Sequence[int] = (5, 20)
                  ) -> Tuple[pd.DataFrame, List[str]]:
-    """행 = 목표 날짜 d. 열 = 특징(d-1 시점) + ``feat_date`` (= d-1) + ``target_ret`` (= R_d) + ``y``."""
+    """행 = 목표 날짜 d. 열 = 특징(d-1 시점) + ``feat_date`` (= d-1) + ``target_ret`` (= R_d) + ``y``.
+
+    시가가 있으면 ``ret_on`` (종가 d-1 → 시가 d), ``ret_id`` (시가 d → 종가 d) 도 붙인다(시가가 없는 행은 NaN)."""
     feats = build_features(df, feature_set, ti_windows)
     cols = list(feats.columns)
     ds = feats.shift(1)
@@ -66,4 +68,8 @@ def make_dataset(df: pd.DataFrame, feature_set: str, ti_windows: Sequence[int] =
     ds["target_ret"] = df["close"].pct_change()
     ds = ds.dropna(subset=list(PAPER_FEATURES) + ["target_ret"])
     ds["y"] = (ds["target_ret"] > 0).astype(int)
+    if "open" in df.columns and df["open"].notna().any():
+        # 체결 시나리오(next_open)용 야간 · 장중 수익. 특징에는 넣지 않는다. (1 + R_d) = (1 + ret_on)(1 + ret_id)
+        ds["ret_on"] = (df["open"] / df["close"].shift(1) - 1.0).reindex(ds.index)
+        ds["ret_id"] = (df["close"] / df["open"] - 1.0).reindex(ds.index)
     return ds, cols
