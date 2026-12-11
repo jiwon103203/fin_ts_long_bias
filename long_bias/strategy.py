@@ -25,6 +25,7 @@ from typing import Dict
 import numpy as np
 import pandas as pd
 
+from . import execution as _execution
 from .predict import PredictionSet
 
 UPDATE_METRICS = ("mean", "pooled")
@@ -41,15 +42,11 @@ def year_starts(year: np.ndarray) -> np.ndarray:
     return np.r_[0, np.flatnonzero(np.diff(year)) + 1]
 
 
-def apply_execution(pos: np.ndarray, ret: np.ndarray, cost_bps: float = 0.0, delay: int = 0):
-    """신호 ``pos`` (..., T) → (전략 수익률, 실제 보유 비중, 회전율). 평가 시작 전에는 현금."""
-    held = pos.astype(float)
-    if delay > 0:
-        shifted = np.zeros_like(held)
-        shifted[..., delay:] = held[..., :-delay]
-        held = shifted
-    turnover = np.abs(np.diff(held, axis=-1, prepend=0.0))
-    return held * ret - cost_bps * 1e-4 * turnover, held, turnover
+def apply_execution(pos: np.ndarray, ret: np.ndarray, cost_bps: float = 0.0, delay: int = 0, **kw):
+    """신호 ``pos`` (..., T) → (전략 수익률, 실제 보유 비중, 회전율). 평가 시작 전에는 현금.
+
+    ``execution.apply_execution`` 의 얇은 래퍼 (rf · 체결 시점 옵션은 그대로 넘긴다)."""
+    return _execution.apply_execution(pos, ret, cost_bps, delay, **kw)
 
 
 def _sharpe(mean, sd, periods):
@@ -107,19 +104,42 @@ def select_update_thresholds(ys: Dict[str, np.ndarray], theta: np.ndarray, perio
     return sel
 
 
-def _metrics(pos: np.ndarray, ps: PredictionSet, starts: np.ndarray, periods: int, cost_bps: float, delay: int
-             ) -> Dict[str, np.ndarray]:
-    """신호 ``pos`` (..., T) 하나 묶음의 모든 지표. 앞쪽 축은 그대로 둔다."""
-    r, held, turn = apply_execution(pos, ps.ret, cost_bps, delay)
+def exec_kwargs(ps: PredictionSet, exec_mode: str = "close", use_rf: bool = False) -> Dict:
+    """``apply_execution`` 에 넘길 rf · 체결 인자. 기본(close, rf 없음)이면 빈 dict → 기존 계산과 같다."""
+    kw: Dict = {}
+    if use_rf and ps.rf is not None:
+        kw["rf"] = ps.rf
+    if exec_mode != "close":
+        kw["exec_mode"] = exec_mode
+        if exec_mode == "next_open":
+            if ps.ret_on is None:
+                raise ValueError(f"{ps.ticker}: exec_mode=next_open 인데 시가 데이터가 없습니다")
+            kw["ret_on"], kw["ret_id"] = ps.ret_on, ps.ret_id
+    return kw
+
+
+def _metrics(pos: np.ndarray, ps: PredictionSet, starts: np.ndarray, periods: int, cost_bps: float, delay: int,
+             **kw) -> Dict[str, np.ndarray]:
+    """신호 ``pos`` (..., T) 하나 묶음의 모든 지표. 앞쪽 축은 그대로 둔다.
+
+    ``kw`` = ``exec_kwargs`` (rf, exec_mode, ret_on, ret_id). rf 가 있으면 Sharpe 는 초과수익(r − rf)으로 낸다.
+    비중이 실수면 accuracy 는 비중 ≥ 0.5 를 상승 예측으로 본다(0/1 신호는 기존과 같다)."""
+    r, held, turn = apply_execution(pos, ps.ret, cost_bps, delay, **kw)
     ys = yearly_stats(r, starts, periods)
     ch = chained_stats(r, periods, len(starts))
-    up = pos.astype(bool)
+    rf = kw.get("rf")
+    if rf is not None:
+        ex = r - rf
+        yx = yearly_stats(ex, starts, periods)
+        ys.update({"sharpe": yx["sharpe"], "s1": yx["s1"], "s2": yx["s2"]})
+        ch["sharpe_full"] = chained_stats(ex, periods, len(starts))["sharpe_full"]
+    up = pos.astype(bool) if pos.dtype == bool else pos >= 0.5
     return {**{f"y_{k}": v for k, v in ys.items()}, **ch,
             "avg_return": ys["factor"].mean(-1), "avg_sharpe": ys["sharpe"].mean(-1),
             "accuracy": (up == (ps.y == 1)).mean(-1), "frac_long": held.mean(-1),
             "sum_up": (up * ps.ret).sum(-1), "sum_down": (~up * ps.ret).sum(-1),
             "n_up": up.sum(-1), "n_down": (~up).sum(-1),
-            "trades_per_year": turn.sum(-1) / len(starts)}
+            "trades_per_year": turn.sum(-1) / len(starts), "r": r}
 
 
 CURVE_COLS = ("avg_return", "avg_sharpe", "cagr", "vol", "sharpe_full", "mdd", "accuracy", "frac_long",
@@ -136,13 +156,15 @@ class Evaluation:
 
 
 def evaluate(ps: PredictionSet, theta: np.ndarray, periods: int, cost_bps: float = 0.0, delay: int = 0,
-             update_first: float = 0.5, update_lookback: int = 0, update_metric: str = "mean") -> Evaluation:
+             update_first: float = 0.5, update_lookback: int = 0, update_metric: str = "mean",
+             exec_mode: str = "close", use_rf: bool = False) -> Evaluation:
     S, T = ps.prob.shape
+    kw = exec_kwargs(ps, exec_mode, use_rf)
     starts = year_starts(ps.year)
     years = ps.year[starts]
 
     # θ 격자: 시드마다 (K, T) 로 계산해 메모리를 줄인다.
-    per_seed = [_metrics(ps.prob[s][None, :] >= theta[:, None], ps, starts, periods, cost_bps, delay)
+    per_seed = [_metrics(ps.prob[s][None, :] >= theta[:, None], ps, starts, periods, cost_bps, delay, **kw)
                 for s in range(S)]
     grid = {k: np.stack([m[k] for m in per_seed]) for k in per_seed[0]}  # (S, K, ...)
     ys = {k[2:]: v for k, v in grid.items() if k.startswith("y_")}
@@ -163,7 +185,7 @@ def evaluate(ps: PredictionSet, theta: np.ndarray, periods: int, cost_bps: float
         "B&H": np.ones((S, T), dtype=bool),
         "Update": ps.prob >= sel[:, year_pos],
     }
-    m = {name: _metrics(pos, ps, starts, periods, cost_bps, delay) for name, pos in named.items()}
+    m = {name: _metrics(pos, ps, starts, periods, cost_bps, delay, **kw) for name, pos in named.items()}
     m["Best"] = {k: v[:, best_k] for k, v in grid.items()}
     thetas = {"50%": 0.5, "B&H": 0.0, "Update": float(sel.mean()), "Best": float(theta[best_k])}
 

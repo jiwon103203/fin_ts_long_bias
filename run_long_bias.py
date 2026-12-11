@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from long_bias.data import FREQS, PERIODS_PER_YEAR, UNIVERSES, load_prices, resample
+from long_bias.execution import EXEC_MODES, attach_rf, count_open_fallback
 from long_bias.features import FEATURE_SETS, make_dataset
 from long_bias.predict import BOUNDARIES, WindowConfig, run_rolling
 from long_bias.report import (STRATEGY_LABELS, feature_set_comparison, improvement_table, paper_check,
@@ -70,6 +71,13 @@ def parse_args(argv=None):
                    help="mean = 연도별 Sharpe 평균 (기본), pooled = 이어 붙인 수익률의 Sharpe")
     g.add_argument("--cost-bps", type=float, default=0.0, help="비중 변화 1당 거래비용 bp (논문 0)")
     g.add_argument("--delay", type=int, default=0, help="신호 → 체결 지연 기간 수 (논문 0)")
+    g.add_argument("--exec", dest="exec_mode", choices=EXEC_MODES, default="close",
+                   help="체결: close = 결정한 종가 (기본), next_close = 다음 종가 (= --delay 1), "
+                        "next_open = 다음 시가 (야간 수익은 이전 비중, 장중 수익은 새 비중)")
+    g.add_argument("--rf", default="none",
+                   help='무위험금리: none (기본, rf = 0) 또는 "us=path,kr=path" (csv: date, rate_pct 연율 %%). '
+                        "Sharpe 는 초과수익으로 낸다")
+    g.add_argument("--rf-map", default=None, help='자산별 금리 지역 덮어쓰기, 예 "EWJ=us,KOSPI=kr"')
 
     g = p.add_argument_group("실행")
     g.add_argument("--out", default="out/long_bias")
@@ -107,7 +115,7 @@ def main(argv=None) -> int:
               "train_years": a.train_years, "test": f"{a.test_start}-{a.test_end}", "boundary": a.boundary,
               "theta": f"{a.theta_min}-{a.theta_max}%/{a.theta_step}", "update_first": a.update_first,
               "update_lookback": a.update_lookback, "update_metric": a.update_metric,
-              "cost_bps": a.cost_bps, "delay": a.delay}
+              "cost_bps": a.cost_bps, "delay": a.delay, "exec": a.exec_mode, "rf": a.rf, "rf_map": a.rf_map}
     with open(os.path.join(a.out, "run_config.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, ensure_ascii=False, indent=2)
 
@@ -130,6 +138,15 @@ def main(argv=None) -> int:
     cache = None if a.no_cache else (a.cache_dir or os.path.join(a.out, "cache"))
     preds = run_rolling(jobs, cfg, n_jobs=a.n_jobs, cache_dir=cache)
     logger.info("training done in %.0fs", time.time() - t0)
+    attach_rf(preds, a.rf, a.rf_map)
+    use_rf = a.rf.strip().lower() != "none"
+    if a.exec_mode == "next_open":
+        for ps in preds:
+            n = count_open_fallback(ps.ret_on, ps.ret_id)
+            if ps.ret_on is None:
+                raise SystemExit(f"{ps.ticker}: --exec next_open 인데 시가 데이터가 없습니다")
+            if n:
+                logger.info("%s %s: %d / %d rows without open → next_close fallback", ps.ticker, ps.freq, n, len(ps.ret))
 
     # 전략 평가
     curves, summaries, yearly, upd, pred_rows = [], [], [], [], []
@@ -137,7 +154,7 @@ def main(argv=None) -> int:
     for ps in preds:
         ev = evaluate(ps, theta, PERIODS_PER_YEAR[ps.freq], cost_bps=a.cost_bps, delay=a.delay,
                       update_first=a.update_first / 100, update_lookback=a.update_lookback,
-                      update_metric=a.update_metric)
+                      update_metric=a.update_metric, exec_mode=a.exec_mode, use_rf=use_rf)
         key = {"ticker": ps.ticker, "freq": ps.freq, "feature_set": ps.feature_set}
         curves.append(ev.curve.assign(**key))
         summaries.append(ev.summary.assign(**key, boundary=ps.boundary))

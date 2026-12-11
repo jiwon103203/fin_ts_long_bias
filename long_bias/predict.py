@@ -27,7 +27,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -142,6 +142,11 @@ class PredictionSet:
     prob: np.ndarray
     n_train: Dict[int, int]
     boundary: str
+    # UPGRADE P1-1: 체결 · 무위험금리용 (없으면 None)
+    feat_dates: Optional[pd.DatetimeIndex] = None
+    ret_on: Optional[np.ndarray] = None
+    ret_id: Optional[np.ndarray] = None
+    rf: Optional[np.ndarray] = None
 
 
 def run_rolling(jobs: Sequence[Dict], cfg: WindowConfig, n_jobs: int = 1, cache_dir: str | None = None
@@ -186,5 +191,8 @@ def run_rolling(jobs: Sequence[Dict], cfg: WindowConfig, n_jobs: int = 1, cache_
             y=ds["y"].to_numpy(dtype=int)[idx],
             prob=np.concatenate([p for *_, p in parts], axis=1),
             n_train={year: n_tr for year, _, n_tr, _, _ in parts},
-            boundary=parts[0][3]))
+            boundary=parts[0][3],
+            feat_dates=pd.DatetimeIndex(ds["feat_date"].to_numpy()[idx]),
+            ret_on=ds["ret_on"].to_numpy(dtype=float)[idx] if "ret_on" in ds else None,
+            ret_id=ds["ret_id"].to_numpy(dtype=float)[idx] if "ret_id" in ds else None))
     return out
