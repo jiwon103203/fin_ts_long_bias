@@ -26,6 +26,8 @@ from long_bias.features import FEATURE_SETS, make_dataset
 from long_bias.predict import BOUNDARIES, WindowConfig, run_rolling
 from long_bias.report import (STRATEGY_LABELS, feature_set_comparison, improvement_table, paper_check,
                               plot_equity, plot_sharpe_by_threshold, plot_strategy_bars, write_summary)
+from long_bias.calibration import CALIB_METHODS
+from long_bias.decision import DECISION_RULES, DecisionConfig
 from long_bias.strategy import UPDATE_METRICS, evaluate, theta_grid
 
 logger = logging.getLogger("long_bias")
@@ -79,6 +81,17 @@ def parse_args(argv=None):
                         "Sharpe 는 초과수익으로 낸다")
     g.add_argument("--rf-map", default=None, help='자산별 금리 지역 덮어쓰기, 예 "EWJ=us,KOSPI=kr"')
 
+    g = p.add_argument_group("P1 결정 계층 (UPGRADE)")
+    g.add_argument("--decision-rules", type=_csv_list, default=[],
+                   help="추가할 결정 규칙: " + ",".join(DECISION_RULES) + " (기본 없음 = 기존 네 전략만)")
+    g.add_argument("--calib", choices=CALIB_METHODS[:-1], default="none",
+                   help="결정 규칙에 넣을 p̂ 보정 (과거 표본 밖 연도로 학습, 기본 none). ev_band 는 늘 return_map")
+    g.add_argument("--decision-on", choices=("seed", "seedmean"), default="seed",
+                   help="seed = 시드마다 결정 후 성과 평균 (기본), seedmean = 시드 평균 p̂ 하나로 결정")
+    g.add_argument("--decision-fixed", action="store_true",
+                   help="하이퍼파라미터를 중첩 선택하지 않고 고정값 하나로 (가이드 기본값)")
+    g.add_argument("--hedge-gain", choices=("log", "mv"), default="log", help="Hedge 이득: log(1+r) 또는 r − λr²")
+
     g = p.add_argument_group("실행")
     g.add_argument("--out", default="out/long_bias")
     g.add_argument("--n-jobs", type=int, default=os.cpu_count() or 1)
@@ -93,6 +106,9 @@ def parse_args(argv=None):
     bad = [f for f in a.feature_sets if f not in FEATURE_SETS]
     if bad:
         p.error(f"--feature-sets 는 {FEATURE_SETS} 중에서: {bad}")
+    bad = [r for r in a.decision_rules if r not in DECISION_RULES]
+    if bad:
+        p.error(f"--decision-rules 는 {DECISION_RULES} 중에서: {bad}")
     if not 0 <= a.theta_min <= a.theta_max <= 100 or a.theta_step <= 0:
         p.error("θ 격자: 0 <= --theta-min <= --theta-max <= 100, --theta-step > 0")
     return a
@@ -110,12 +126,16 @@ def main(argv=None) -> int:
         cfg = WindowConfig(**{**cfg.__dict__, "lgbm": {**cfg.lgbm, **lgbm}})
     theta = theta_grid(a.theta_min / 100, a.theta_max / 100, a.theta_step / 100)
     os.makedirs(a.out, exist_ok=True)
+    decision = DecisionConfig(rules=tuple(a.decision_rules), calib=a.calib, decision_on=a.decision_on,
+                              nested=not a.decision_fixed, lookback=a.update_lookback, hedge_gain=a.hedge_gain)
     config = {"tickers": tickers, "freqs": a.freqs, "feature_sets": a.feature_sets, "ti_windows": a.ti_windows,
               "seeds": a.seeds, "subsample_freq": a.subsample_freq, "lgbm": cfg.lgbm,
               "train_years": a.train_years, "test": f"{a.test_start}-{a.test_end}", "boundary": a.boundary,
               "theta": f"{a.theta_min}-{a.theta_max}%/{a.theta_step}", "update_first": a.update_first,
               "update_lookback": a.update_lookback, "update_metric": a.update_metric,
               "cost_bps": a.cost_bps, "delay": a.delay, "exec": a.exec_mode, "rf": a.rf, "rf_map": a.rf_map}
+    if a.decision_rules or a.calib != "none" or a.decision_on != "seed":
+        config["decision"] = decision.to_dict()
     with open(os.path.join(a.out, "run_config.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, ensure_ascii=False, indent=2)
 
@@ -154,7 +174,8 @@ def main(argv=None) -> int:
     for ps in preds:
         ev = evaluate(ps, theta, PERIODS_PER_YEAR[ps.freq], cost_bps=a.cost_bps, delay=a.delay,
                       update_first=a.update_first / 100, update_lookback=a.update_lookback,
-                      update_metric=a.update_metric, exec_mode=a.exec_mode, use_rf=use_rf)
+                      update_metric=a.update_metric, exec_mode=a.exec_mode, use_rf=use_rf,
+                      strategies=a.decision_rules or None, decision=decision if a.decision_rules else None)
         key = {"ticker": ps.ticker, "freq": ps.freq, "feature_set": ps.feature_set}
         curves.append(ev.curve.assign(**key))
         summaries.append(ev.summary.assign(**key, boundary=ps.boundary))

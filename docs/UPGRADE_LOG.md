@@ -40,3 +40,29 @@
     return_map 은 대상이 R 이라 주간 · 월간에도 허용합니다. 그 밖의 주간 · 월간 요청(isotonic · venn_abers · rolling_rank)은 경고 후 platt.
 - 테스트: 미래 연도 교란 불변(6개 방법) · 첫 해 항등 · 항등 보정 = 기존 결과 · isotonic 단조와 platt 대체 · p0 ≤ p ≤ p1 ·
   rolling_rank 인과성 · seedmean 모양 · 리포트. 전체 59 passed, 1 skipped.
+
+## S3 · S4. P1-3 상태형 규칙 · P1-4 θ 선택 규칙 (`long_bias/decision.py`, `long_bias/strategy.py`)
+
+- 규칙: `ema`, `hysteresis`, `ev_band`, `ramp` (S3) / `select_params`, `plateau`(`smooth_axis`), `hedge`, `aci` (S4).
+  `run_rule` 이 규칙마다 설정 격자를 만들고 과거 표본 밖 Sharpe 로 매년 중첩 선택합니다. `select_update_thresholds` 는
+  `select_params` 를 부르도록 바꿨고 기존 테스트가 그대로 통과합니다.
+- `strategy.evaluate(..., strategies=[...], decision=DecisionConfig(...))`: 새 규칙을 summary · yearly · equity 에 행으로
+  붙이고 `returns`(시드 평균 기간 수익) · `theta_yearly`(연도별 평균 θ · 회전율) · `rule_info`(설정 수 · 고른 설정 ·
+  Hedge 연말 가중치) · `calibration` 을 돌려줍니다. 규칙을 주면 summary 에 `n_configs`, `theta_sd` 열이 붙습니다.
+- 새 CLI: `--decision-rules plateau,hysteresis,ev_band,ramp,hedge,aci`, `--calib {none,platt,beta,isotonic,venn_abers,
+  rolling_rank}`, `--decision-on {seed,seedmean}`, `--decision-fixed`, `--hedge-gain {log,mv}`.
+- 결정 (가이드가 정하지 않은 부분)
+  - 설정 격자: hysteresis = θ 51 × band {0, .01, .02, .03} × span {1, 3, 5} = 612, ramp = θ 51 × width {0, .02, .05, .10}
+    = 204, ev_band = κ {1, 2}, hedge = η {10, 30, 100} × β {.99, .996, .999} = 9, aci = ρ {.80, .85, .90, .95, auto} × γ
+    {.002, .005, .01} = 15, plateau = θ 51 (w = 2 고정).
+  - 첫 평가 연도 설정: θ 50% · band 0 · span 1 · width 0 (= 대칭 전략), hedge (η 30, β .996), aci (ρ .9, γ .005), ev_band κ 1.
+  - 중첩 선택 점수는 과거 평가 연도별 Sharpe 의 평균(`--update-metric` 의 mean 과 같은 기준)이고 `--update-lookback` 을 따릅니다.
+  - 상태형 규칙은 설정마다 평가 첫날부터 끊김 없이 돌리고, 연도마다 고른 설정의 경로를 따라갑니다(연도 경계의 비중 변화는
+    회전율 · 비용에 들어감).
+  - aci 의 ρ = auto 는 그해 Update θ 가 과거 평가 연도 예측에서 낸 롱 비율입니다. ACI · 보정 · seedmean 에서 쓰는 Update θ 는
+    결정용 p̂ 에서 다시 고릅니다(보정 없음 · seed 면 기존 Update θ 와 같음).
+  - 보정(`--calib`)은 새 규칙의 입력에만 적용합니다. 기존 네 전략(B&H · 50% · Update · Best)은 원래 p̂ 그대로입니다.
+  - hedge 의 mv 이득 λ 기본 1.
+- 테스트: band 0 · span 1 hysteresis == p ≥ θ / width 0 ramp == p ≥ θ / band 증가 → 회전율 비증가 / 전문가 1개 Hedge ==
+  그 전문가 / η = 0 Hedge = 균등 혼합 / γ = 0 ACI == 고정 θ / w = 0 plateau == Update / 모든 규칙 미래 교란(원시 함수 ·
+  evaluate 전체) / 기존 네 전략 행 불변. 전체 88 passed, 1 skipped.
