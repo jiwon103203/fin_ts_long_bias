@@ -221,6 +221,43 @@ python run_long_bias.py --out out/long_bias_cost5 --cache-dir out/long_bias/cach
 - 데이터 처리: 1998-12-05까지 있는 토요일 장은 앞선 월~금 주에 묶입니다. 시가 = 고가 = 저가 = 종가인 자리채움 행과 시가가 고가 · 저가 밖에 있는 stale 행은 시가 · 고가 · 저가만 비웁니다(종가는 유지). 그런 행은 기술지표에서 그 행만 종가 전용식을 씁니다. 마지막 행의 종가가 없는 행은 제거됩니다.
 - 해석: KOSDAQ 일간 ti는 신호의 수명이 하루를 넘고 비용에도 견디는 드문 결과지만, 15개 연도 · 단일 지수 · 단일 데이터 출처라는 한계가 있습니다. 같은 방법이 KOSPI와 G7에서는 재현되지 않았습니다. 실전 근거로 삼기 전에 다른 시장 · 기간에서의 재현을 먼저 봐야 합니다.
 
+## P1 · P3 업그레이드 (의사결정 계층 · DDG-DA 재가중)
+
+"fin_ts_long_bias P1·P3 구현 가이드"를 단계 순서대로 반영했습니다. 기록과 결정 사항은 `docs/UPGRADE_LOG.md`, 결과는
+`results/upgrade_p1_p3/summary.md` 에 있습니다. 새 기능은 모두 CLI 옵션으로만 켜지고, 옵션 없이 돌리면 결과가 작업 전과
+바이트 단위로 같습니다(`tests/test_regression.py`).
+
+```bash
+# P1: 저장된 예측(학습 캐시)만으로 결정 규칙 × 실행 시나리오 평가
+python run_long_bias.py --cache-dir out/long_bias/cache --out out/p1 --cost-bps 5 --exec next_close \
+    --decision-rules plateau,hysteresis,ev_band,ramp,hedge,aci --scenarios 0:close,5:next_close,5:next_open
+bash scripts/run_p1_matrix.sh                       # 9개 자산 × D · W · M × paper · ti 전체 (시드 20)
+python run_long_bias.py --exec next_open --rf "us=data/rf_us.csv,kr=data/rf_kr.csv"   # 시가 체결 · 무위험금리
+python run_long_bias.py --calib platt --decision-on seedmean --decision-rules hysteresis   # 보정 · 시드 평균 결정
+# P3: 재학습 주기 · 학습 샘플 가중치
+python run_long_bias.py --retrain M --reweight gfexp:4
+python run_reweight.py --smoke                      # 자산 2개, 평가 2015–2017, 시드 2 (CPU 4코어 약 3분)
+python run_reweight.py                              # rr_y · rr_m · gfexp_m · ddgda_qlib · ddgda_lite, 9개 자산 일간, 시드 5
+python scripts/summarize_upgrade.py                 # results/upgrade_p1_p3/ 로 정리
+```
+
+| 단계 | 모듈 | 새 CLI |
+|---|---|---|
+| P1-1 실행 계층 | `long_bias/execution.py` | `--exec {close,next_close,next_open}`, `--rf`, `--rf-map` |
+| P1-2 보정 | `long_bias/calibration.py` | `--calib`, `--decision-on {seed,seedmean}` |
+| P1-3 · P1-4 결정 규칙 | `long_bias/decision.py` | `--decision-rules`, `--decision-fixed`, `--hedge-gain` |
+| P1-5 평가 | `long_bias/stats.py`, `long_bias/scenarios.py` | `--scenarios`, `--n-boot` (`trials.jsonl`, DSR, 블록 부트스트랩) |
+| P3-1 재학습 · 가중치 | `long_bias/schedule.py` | `--retrain {Y,Q,M}`, `--reweight {none,gfexp:H}` |
+| P3-2 ~ P3-4 DDG-DA | `long_bias/reweight/`, `run_reweight.py`, `configs/` | `run_reweight.py --variants ...` |
+
+**P1 결과 (9개 자산, 비용 5bp · 다음 종가 체결, 시드 20)** — 가이드의 채택 기준(현행 Update 대비 6/9 자산 이상 Sharpe 상승,
+회전율 30% 이상 감소, 공동 부트스트랩 구간 하한 > 0)을 모두 채운 규칙 · 주기 조합은 없습니다. 가장 가까운 것은 plateau
+(θ ±2%p 평탄 구간)로, 일간에서 8/9 자산의 Sharpe 가 오르고 평균 차이 구간이 0 위(paper +0.014 [+0.006, +0.023])지만
+회전율은 15~17%만 줄었습니다. ev_band 는 회전율을 21~83% 줄이지만 Sharpe 가 오르지 않았습니다. 같은 시나리오에서 B&H 는
+일간 9/9 자산에서 Update 보다 Sharpe 가 높습니다. DSR ≥ 0.95 를 넘는 결과가 없어 README 의 헤드라인 숫자는 바꾸지 않았습니다.
+KOSDAQ 일간 ti 의 우위는 다음 시가 체결(5bp)에서 B&H 0.310 → Update 0.548(DSR 0.61)로 남지만, 다음 종가 체결에서는
+0.307 → 0.304 로 사라집니다.
+
 ## 구조
 
 ```
@@ -232,5 +269,16 @@ long_bias/
   predict.py            rolling window · LightGBM · 연도 경계 · 학습 캐시 · 병렬
   strategy.py           θ 격자 전략 · 업데이트 전략 · 연도별 / 전체 구간 성과
   report.py             표 · 그림 · summary.md
-tests/                  특징 식 · 미래 정보 미사용 · 분할 · 전략 · 업데이트 규칙 · 전체 실행
+  execution.py          연속 비중 · 무위험금리 · 시가 체결 (P1-1)
+  calibration.py        과거 OOS 확률 보정 (P1-2)
+  decision.py           상태형 규칙 · θ 선택 규칙 (P1-3, P1-4)
+  stats.py              DSR · 정상 블록 부트스트랩 · 시행 기록 (P1-5)
+  scenarios.py          실행 시나리오별 평가 · 판정 (P1-5)
+  schedule.py           재학습 일정 · 학습 샘플 가중치 공급자 (P3-1)
+  reweight/             DDG-DA 패널 · 프록시 · 메타모델 · 공급자 · GF-Exp (P3-2 ~ P3-4)
+run_reweight.py         P3 실험 러너
+scripts/                run_p1_matrix.sh · summarize_upgrade.py
+configs/                reweight_qlib.json · reweight_lite.json
+docs/UPGRADE_LOG.md     단계별 기록 · 결정 사항
+tests/                  특징 식 · 미래 정보 미사용 · 분할 · 전략 · 업데이트 규칙 · 전체 실행 · 회귀 · P1 · P3
 ```
