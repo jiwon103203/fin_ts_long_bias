@@ -198,3 +198,24 @@ gfexp_m · ddgda_qlib · ddgda_lite)는 그대로입니다.
 - 테스트 (`tests/test_metada.py`): 적응 나무 0 개 = rr_y 예측 / 기간 시작 이후 라벨 교란 시 그 전 달 예측 불변 / h* 는 최신
   조각보다 앞서고 기억 창 안 / P 이후 데이터 교란 시 선택 · τ 불변 / 캐시 왕복 / 평가 행 = rr_y 평가 행 / 러너 전체 실행
   (판정 · 시행 기록 · resummarize) / 기본 변형 목록 불변.
+
+### M1 실행 결과
+
+- 명령: `python run_reweight.py --variants rr_y,rr_m,gfexp_m,ddgda_qlib,ddgda_lite,metail_m,metada_m --seeds 3 --out out/metada_s3 --n-jobs 4`
+  (9개 자산 일간, paper · ti, 평가 2011–2025, KOSDAQ 2015–2025). 4코어 CPU 15,280초. 정리본은 `results/upgrade_metada/`.
+- 시드: P3 전체 실행(시드 5)보다 줄인 3 입니다(GPU 없는 4코어에서 7개 변형을 한 번에 돌리려고). 그래서 rr_y · rr_m · gfexp_m ·
+  ddgda 수치는 `results/upgrade_p1_p3/p3` 와 조금 다릅니다(시드 수 · Yahoo 수정주가 재다운로드).
+- 학습 시간: metail_m 136초, metada_m 344초(과제 추론 모듈 학습 약 100초 × 특징 묶음 2개 포함)로 rr_m 1,252초 · gfexp_m 4,128초 ·
+  ddgda_qlib 2,006초보다 훨씬 짧습니다(논문 Table 3 의 효율 주장과 같은 방향).
+- 과제 추론 모듈: 검증 적중률(예측 임베딩이 다음 달에 음성 중앙값보다 가까운 비율) paper 0.74–0.91, ti 0.91–1.00.
+  h* 사용 비율(κ = 80 통과) paper 0.88, ti 0.93. 고른 달은 기간 시작보다 평균 6.7년 앞(중앙값 6.8 · 7.2년)이고 한 달에 몰리지 않습니다.
+- 주 시나리오(5bp/next_close) 자산 평균 전체 구간 Sharpe, Update: paper rr_y 0.374 · rr_m 0.375 · gfexp_m 0.375 · ddgda_qlib 0.388 ·
+  ddgda_lite 0.382 · metail_m 0.360 · metada_m 0.363, ti 0.385 · 0.372 · 0.375 · 0.374 · 0.364 · 0.368 · 0.372 (B&H 0.428).
+- MetaDA 판정: 점추정으로 다른 모든 변형을 넘는 결정 규칙 행 5개(ti hysteresis · aci 는 metada_m, paper hysteresis · ev_band 와
+  ti ev_band 는 metail_m). 하지만 모든 비교의 95% 구간 하한이 0 을 넘는 행은 0개이고, DSR ≥ 0.95 인 자산도 0개입니다(DSR 최대
+  0.80–0.85). h* 효과(metada_m − metail_m)는 규칙마다 −0.033 ~ +0.013 이고 구간은 모두 0 을 포함합니다. 위 행들의 Sharpe
+  (0.376–0.394)도 B&H 0.428 보다 낮습니다. 결론: MetaDA · MetaIL 효과 없음, 현행(rr_y + Update) 유지.
+- 확인하지 않은 것: 시드 20 재실행, 적응 강도(나무 수) · κ · L 민감도. 민감도를 돌리면 시행 수가 늘어 DSR 이 더 낮아집니다.
+  다른 장비에서 시드를 늘려 확인하려면:
+  `python run_reweight.py --variants rr_y,rr_m,gfexp_m,ddgda_qlib,ddgda_lite,metail_m,metada_m --seeds 20 --out out/metada_s20 --n-jobs <코어 수>`
+  (LightGBM 은 CPU 로 돌고, GPU 는 DDG-DA · MetaDA 의 torch 부분에만 쓰입니다: `--device cuda`. 4코어 기준 약 20시간, gfexp_m 이 절반.)
