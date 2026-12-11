@@ -28,6 +28,8 @@ from long_bias.report import (STRATEGY_LABELS, feature_set_comparison, improveme
                               plot_equity, plot_sharpe_by_threshold, plot_strategy_bars, write_summary)
 from long_bias.calibration import CALIB_METHODS
 from long_bias.decision import DECISION_RULES, DecisionConfig
+from long_bias.report import decision_section, plot_theta_paths
+from long_bias.scenarios import MAIN_SCENARIO, Scenario, evaluate_scenarios, p1_verdict, parse_scenarios
 from long_bias.strategy import UPDATE_METRICS, evaluate, theta_grid
 
 logger = logging.getLogger("long_bias")
@@ -90,6 +92,10 @@ def parse_args(argv=None):
                    help="seed = 시드마다 결정 후 성과 평균 (기본), seedmean = 시드 평균 p̂ 하나로 결정")
     g.add_argument("--decision-fixed", action="store_true",
                    help="하이퍼파라미터를 중첩 선택하지 않고 고정값 하나로 (가이드 기본값)")
+    g.add_argument("--scenarios", default=None,
+                   help='결정 규칙을 평가할 실행 시나리오 "비용bp:체결,..." (예 "0:close,5:next_close,5:next_open"). '
+                        "주 결과(summary.csv)는 --cost-bps/--exec 시나리오")
+    g.add_argument("--n-boot", type=int, default=2000, help="블록 부트스트랩 반복 수 (기본 2000)")
     g.add_argument("--hedge-gain", choices=("log", "mv"), default="log", help="Hedge 이득: log(1+r) 또는 r − λr²")
 
     g = p.add_argument_group("실행")
@@ -169,13 +175,27 @@ def main(argv=None) -> int:
                 logger.info("%s %s: %d / %d rows without open → next_close fallback", ps.ticker, ps.freq, n, len(ps.ret))
 
     # 전략 평가
+    main_sc = Scenario(a.cost_bps, a.exec_mode, a.delay)
+    evs, tables, scen_list = {}, None, []
+    if a.decision_rules:
+        scen_list = parse_scenarios(a.scenarios, a.delay)
+        if main_sc.name not in [sc.name for sc in scen_list]:
+            scen_list = [main_sc] + scen_list
+        t1 = time.time()
+        evs, tables = evaluate_scenarios(preds, theta, scen_list, decision, update_first=a.update_first / 100,
+                                         update_lookback=a.update_lookback, update_metric=a.update_metric,
+                                         use_rf=use_rf, variant="rr_y", n_boot=a.n_boot,
+                                         trials_path=os.path.join(a.out, "trials.jsonl"))
+        logger.info("decision rules × %d scenarios evaluated in %.0fs", len(scen_list), time.time() - t1)
     curves, summaries, yearly, upd, pred_rows = [], [], [], [], []
     equities = {}
-    for ps in preds:
-        ev = evaluate(ps, theta, PERIODS_PER_YEAR[ps.freq], cost_bps=a.cost_bps, delay=a.delay,
-                      update_first=a.update_first / 100, update_lookback=a.update_lookback,
-                      update_metric=a.update_metric, exec_mode=a.exec_mode, use_rf=use_rf,
-                      strategies=a.decision_rules or None, decision=decision if a.decision_rules else None)
+    for i, ps in enumerate(preds):
+        if (i, main_sc.name) in evs:
+            ev = evs[(i, main_sc.name)]
+        else:
+            ev = evaluate(ps, theta, PERIODS_PER_YEAR[ps.freq], cost_bps=a.cost_bps, delay=a.delay,
+                          update_first=a.update_first / 100, update_lookback=a.update_lookback,
+                          update_metric=a.update_metric, exec_mode=a.exec_mode, use_rf=use_rf)
         key = {"ticker": ps.ticker, "freq": ps.freq, "feature_set": ps.feature_set}
         curves.append(ev.curve.assign(**key))
         summaries.append(ev.summary.assign(**key, boundary=ps.boundary))
@@ -204,6 +224,8 @@ def main(argv=None) -> int:
         check.to_csv(os.path.join(a.out, "paper_check.csv"), index=False)
     pd.concat(pred_rows, ignore_index=True).to_csv(os.path.join(a.out, "predictions.csv.gz"), index=False)
     write_summary(os.path.join(a.out, "summary.md"), summary, imp, check, config, a.freqs, a.feature_sets, curve)
+    if tables is not None:
+        _write_decision_outputs(a, tables, scen_list, preds)
 
     if not a.no_plots:
         names = list(dict.fromkeys(ps.ticker for ps in preds))
@@ -229,6 +251,32 @@ def main(argv=None) -> int:
     print(view.round(3).to_string())
     print(f"\n결과: {a.out}/summary.md ({time.time() - t0:.0f}s)")
     return 0
+
+
+def _write_decision_outputs(a, tables, scen_list, preds):
+    """P1 결정 규칙 결과: decision_summary.csv · strategy_returns.csv.gz · theta_yearly.csv · calibration_report.csv ·
+    rule_info.json · p1_verdict.csv · summary.md 의 시나리오 절 · theta_path_*.png."""
+    dec, rets, thy = tables["decision_summary"], tables["strategy_returns"], tables["theta_yearly"]
+    dec.to_csv(os.path.join(a.out, "decision_summary.csv"), index=False)
+    rets.to_csv(os.path.join(a.out, "strategy_returns.csv.gz"), index=False)
+    thy.to_csv(os.path.join(a.out, "theta_yearly.csv"), index=False)
+    if len(tables["calibration_report"]):
+        tables["calibration_report"].to_csv(os.path.join(a.out, "calibration_report.csv"), index=False)
+    with open(os.path.join(a.out, "rule_info.json"), "w", encoding="utf-8") as f:
+        json.dump(tables["rule_info"], f, ensure_ascii=False, default=float)
+    names = [sc.name for sc in scen_list]
+    main = Scenario(*MAIN_SCENARIO).name
+    vsc = main if main in names else names[0]
+    verdict = p1_verdict(dec, rets, scenario=vsc, n_boot=a.n_boot)
+    verdict.to_csv(os.path.join(a.out, "p1_verdict.csv"), index=False)
+    order = [vsc] + [n for n in names if n != vsc]
+    lines = decision_section(dec, thy, verdict, a.freqs, a.feature_sets, order)
+    with open(os.path.join(a.out, "summary.md"), "a", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    if not a.no_plots:
+        for freq in a.freqs:
+            for fs in a.feature_sets:
+                plot_theta_paths(thy, freq, fs, vsc, os.path.join(a.out, f"theta_path_{freq}_{fs}.png"))
 
 
 if __name__ == "__main__":

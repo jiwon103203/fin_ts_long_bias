@@ -66,3 +66,21 @@
 - 테스트: band 0 · span 1 hysteresis == p ≥ θ / width 0 ramp == p ≥ θ / band 증가 → 회전율 비증가 / 전문가 1개 Hedge ==
   그 전문가 / η = 0 Hedge = 균등 혼합 / γ = 0 ACI == 고정 θ / w = 0 plateau == Update / 모든 규칙 미래 교란(원시 함수 ·
   evaluate 전체) / 기존 네 전략 행 불변. 전체 88 passed, 1 skipped.
+
+## S5. P1-5 평가 · 리포트 (`long_bias/stats.py`, `long_bias/scenarios.py`, `long_bias/report.py`)
+
+- `deflated_sharpe(r, n_trials, sr_var)`, `stationary_bootstrap_diff(r_a, r_b, mean_block, n_boot=2000, seed=0)`
+  (여러 자산을 같은 블록 인덱스로 재표본, 자산 평균 차이 포함), `append_trials` / `read_trials` / `n_trials`.
+- `scenarios.evaluate_scenarios`: 시나리오 × 자산 × 전략 평가 → `decision_summary.csv` (DSR, B&H · Update 대비
+  ΔSharpe 95% 구간 · 단측 p), `strategy_returns.csv.gz`, `theta_yearly.csv`, `rule_info.json`, `calibration_report.csv`,
+  `trials.jsonl`, `p1_verdict.csv`, summary.md 의 "실행 시나리오별 전략 표" 절, `theta_path_*.png`.
+- 새 CLI: `--scenarios "0:close,5:next_close,5:next_open"`, `--n-boot`. `scripts/run_p1_matrix.sh`.
+- 결정
+  - DSR · 부트스트랩은 시드 평균 포트폴리오의 기간 (초과)수익 경로로 냅니다(표의 Sharpe 는 기존처럼 시드별 Sharpe 의 평균).
+  - 시행 수 N = trials.jsonl 에서 같은 주기 · 특징 묶음의 고유 (변형, 전략, 보정, 시나리오) 마다 n_configs 를 더한 값
+    (자산 하나 기준). Best(사후 최적)도 θ 51개로 셉니다. 같은 out 폴더에서 다시 돌리면 중복은 한 번만 셉니다.
+  - 시행 간 Sharpe 분산 V = 같은 자산 · 주기 · 특징 묶음의 시행 행들의 기간 Sharpe(전체 구간) 표본분산.
+  - P1 판정의 Sharpe 는 전체 구간 Sharpe(`sharpe_full`)입니다. 부트스트랩 구간과 같은 정의라서입니다. 회전율 감소율은
+    자산 합계 기준 1 − Σ회전율(규칙) / Σ회전율(Update), 자산 수 기준은 ⌈⅔·자산 수⌉ (9개면 6개).
+- 테스트: DSR 식 대조(scipy) · N=1 이면 PSR · 블록 길이 · 같은 수익이면 차이 0 · 평균 이동 검출 · 다자산 NaN · 시행 중복 제거 ·
+  규칙 6개 × 시나리오 3개 전체 실행. 전체 95 passed, 1 skipped.
