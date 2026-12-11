@@ -218,4 +218,4 @@ gfexp_m · ddgda_qlib · ddgda_lite)는 그대로입니다.
 - 확인하지 않은 것: 시드 20 재실행, 적응 강도(나무 수) · κ · L 민감도. 민감도를 돌리면 시행 수가 늘어 DSR 이 더 낮아집니다.
   다른 장비에서 시드를 늘려 확인하려면:
   `python run_reweight.py --variants rr_y,rr_m,gfexp_m,ddgda_qlib,ddgda_lite,metail_m,metada_m --seeds 20 --out out/metada_s20 --n-jobs <코어 수>`
-  (LightGBM 은 CPU 로 돌고, GPU 는 DDG-DA · MetaDA 의 torch 부분에만 쓰입니다: `--device cuda`. 4코어 기준 약 20시간, gfexp_m 이 절반.)
+  (LightGBM 은 CPU 로 돌고, GPU 는 DDG-DA · MetaDA 의 torch 부분에만 쓰입니다: `--device cuda`. 4코어 기준 약 17시간, 그중 gfexp_m 이 약 절반.)
