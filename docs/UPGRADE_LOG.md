@@ -161,3 +161,40 @@
   ti 한 묶음만 해도 약 5시간이라 돌리지 않았습니다. GPU 머신에서 다음으로 확인할 수 있습니다:
   `python run_reweight.py --variants rr_m,gfexp_m,ddgda_qlib --feature-sets ti --seeds 20 --out out/reweight_s20`
   (paper aci 까지 보려면 `--feature-sets paper,ti --variants rr_m,gfexp_m,ddgda_qlib,ddgda_lite`).
+
+## M1. MetaDA (arXiv 2401.03865) 이식 (`long_bias/reweight/metada.py`, `configs/metada.json`)
+
+Huang 등, "Incremental Learning of Stock Trends via Meta-Learning with Dynamic Adaptation"(2024)의 방법을 P3 와 같은 틀에서
+비교했습니다. 새 변형은 `run_reweight.py --variants ...,metail_m,metada_m` 으로만 켜지고, 기본 `--variants`(rr_y · rr_m ·
+gfexp_m · ddgda_qlib · ddgda_lite)는 그대로입니다.
+
+- 논문 → 이 저장소
+  | 논문 | 여기 |
+  |---|---|
+  | 적응 주기 T_ada = 15 거래일, 과제 = 그 사이 데이터 | 달력 월 조각 (`reweight.panel`, 모든 평가 자산 + `--meta-only`) |
+  | 표본 임베딩 = 예측기 인코더 | LightGBM 에 은닉층이 없어 고정 항등 인코더: 특징을 자산별로 표준화 (평가 연도 Y 이전 행의 평균 · 표준편차) |
+  | 과제 임베딩 (식 4–5, 주의 집계) | 그대로 (V1 q×q + ε, V2 q×p, v3, p = 16) |
+  | 추론 네트워크 (단층 GRU), triplet 손실 γ = 1 | 그대로 (L = 12 개월, 은닉 32, Adam 1e-3, 배치 16) |
+  | 검증 구간 예측 성과로 조기 종료 | 시간순 뒤 20% 기준 과제의 triplet 손실로 조기 종료 (인내 15, 최대 100 에폭, 에폭 0 포함) |
+  | h* = argmin ‖E_h − E_p‖ (기억 = 이전 과제) | 기억 = 기간 시작 전 14년 안의 조각, 최신 조각 제외 |
+  | κ = 80 신뢰도 | 학습 기준 과제의 최근접 기억 거리 분포의 80 분위수 τ 이하일 때만 D_h* 를 넣음 (논문 문장이 모호해 정한 해석) |
+  | 예측기 한 걸음 미세조정 (식 13) | 체인 원점수를 init_score 로 받아 나무 10 개(학습률 0.02, 잎 4, 깊이 2, 최소 표본 5)를 D_tr ∪ D_h* 로 학습, 그달 예측 후 버림 |
+  | 온라인 한 걸음 (식 15) | 아직 학습에 없던 최신 달 행으로 나무 10 개를 체인에 덧붙임. 체인은 매년 기본 모델(14년 창, rr_y 와 같은 파라미터 · 시드)에서 다시 시작 |
+  | 데이터 · 라벨 어댑터 (식 10–12), MAML 메타 학습 | 옮기지 않음 (미분 가능한 예측기가 필요) |
+  | MetaIL (Table 2 ablation) | `metail_m`: 같은 적응에서 D_h* 만 뺌 |
+- 과제 추론 모듈은 평가 연도마다 그해 1월 1일 전에 끝난 조각으로만 학습합니다. 기간 시작 P 의 선택은 P 이전 달의 임베딩만 씁니다.
+  결과는 `OUT/reweight_cache/metada_*.npz` 에 저장해 다시 씁니다.
+- 출력: `metada_verdict.csv` (후보 − 다른 모든 변형의 자산 평균 Sharpe 차이 · 자산 공동 부트스트랩 95% 구간 · DSR ≥ 0.95 자산
+  수 · h* 사용 비율 · 채택), `metada_selection_D_{fs}.csv` (기간별 h* · 거리 · τ · 사용 여부), `metada_meta_D_{fs}.json`
+  (연도별 최적 에폭 · τ · 검증 적중률 · 손실 곡선), summary.md 의 "MetaDA 판정" 절.
+- 채택 기준: 결정 규칙(Update · P1 규칙)에서 후보의 자산 평균 전체 구간 Sharpe 가 같은 실행의 다른 모든 변형(rr_y · rr_m ·
+  gfexp_m · ddgda_qlib · ddgda_lite · 다른 후보)보다 높을 것. 구간 하한 > 0 과 DSR 은 함께 적습니다(P3 와 같은 방식).
+- 시행 기록: 새 변형도 `evaluate_scenarios` 가 trials.jsonl 에 (변형, 규칙, 시나리오) 마다 기록하므로 DSR 의 시행 수에 들어갑니다.
+  적응 강도 · κ · L 을 바꿔 다시 돌릴 때는 설정 파일의 `name` 을 바꿔야 시행 수에 따로 잡힙니다(같은 이름이면 한 번만 셈).
+- 기본 실행 불변: 작업 전 코드와 새 코드로 `run_reweight.py --smoke` 를 같은 데이터로 돌려 decision_summary · p1/p3_verdict ·
+  theta_yearly · segment_weight_sd · run_config 가 바이트 단위로 같고, strategy_returns · segment_weights(.gz)는 내용이 같음을
+  확인했습니다(gzip 머리글 시각만 다름). trials.jsonl 은 줄 순서만 다릅니다(기존 코드의 gfexp 반감기 선택 행이 파이썬 set
+  순서로 쓰여 실행마다 순서가 바뀜, 내용은 같음). `run_long_bias.py` 와 그것이 쓰는 모듈은 바꾸지 않았습니다.
+- 테스트 (`tests/test_metada.py`): 적응 나무 0 개 = rr_y 예측 / 기간 시작 이후 라벨 교란 시 그 전 달 예측 불변 / h* 는 최신
+  조각보다 앞서고 기억 창 안 / P 이후 데이터 교란 시 선택 · τ 불변 / 캐시 왕복 / 평가 행 = rr_y 평가 행 / 러너 전체 실행
+  (판정 · 시행 기록 · resummarize) / 기본 변형 목록 불변.
