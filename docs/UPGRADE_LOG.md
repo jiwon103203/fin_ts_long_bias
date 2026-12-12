@@ -234,3 +234,18 @@ gfexp_m · ddgda_qlib · ddgda_lite)는 그대로입니다.
   Update 회전율이 연 25.6회로 rr_y 20.5회보다 많고, 연도별 Sharpe 차이(metada_m − rr_y)는 해마다 부호가 바뀝니다.
 - 실행 시나리오: 비용 0 · 당일 종가 체결에서는 모든 변형의 Update 가 B&H 를 넘지만(예: ti rr_y 0.559 vs 0.429), 5bp ·
   다음 종가에서는 모두 B&H 아래로 내려갑니다. 변형 간 차이(±0.03)보다 체결 가정의 차이(±0.15)가 훨씬 큽니다.
+
+### M1-US. 미국 지수 (^GSPC · ^IXIC · ^NDX · ^SOX)
+
+- 명령: `python run_reweight.py --tickers ^GSPC,^IXIC,^NDX,^SOX --variants rr_y,rr_m,gfexp_m,ddgda_qlib,ddgda_lite,metail_m,metada_m --seeds 3 --out out/metada_us_s3 --n-jobs 4`
+  (가격지수, 배당 미포함, 평가 2011–2025, 4코어 6,933초). 패널(DDG-DA · MetaDA 메타 학습)도 이 4개 지수만 씁니다. 정리본은 `results/upgrade_metada_us/`.
+- 5bp/next_close 자산 평균 Sharpe: B&H 0.791. Update: paper rr_y 0.752 · rr_m 0.761 · gfexp_m 0.738 · ddgda_qlib 0.758 ·
+  ddgda_lite 0.729 · metail_m 0.743 · metada_m 0.754, ti 0.754 · 0.752 · 0.744 · 0.710 · 0.731 · 0.754 · 0.767.
+  자산별로 B&H 를 넘는 Update 는 ^GSPC(일부 변형)와 ^IXIC ti metada_m 정도이고, ^NDX · ^SOX 는 모든 변형이 B&H 아래입니다.
+- MetaDA 판정: 점추정 채택 7행. 그중 ti · ev_band metada_m (0.784) 만 rr_m · gfexp_m · ddgda 두 개 · metail_m 대비 구간 하한이
+  0 위지만, rr_y 대비 구간은 [−0.030, +0.167] 이고 B&H(0.791)보다 낮습니다. ev_band 는 변형마다 0.65–0.78 로 흔들리고, 무작위
+  과거 달 대조군도 0.739 · 0.707 이라 이 한 행은 다중 비교 속의 잡음으로 봅니다. DSR ≥ 0.95 는 plateau metail_m 의 ^NDX 1개뿐인데,
+  ^NDX 는 B&H 자체의 DSR 이 0.962 라 시장 상승을 반영한 값입니다.
+- 예측 품질은 G7 결과와 같은 양상입니다: AUC 0.510–0.513, 로그손실 rr_y 0.715 · 0.725 (기저율 0.688), 적응 후 p̂ 표준편차
+  0.119 → 0.155–0.162 (paper). h* 의 월 로그손실 개선(−0.0053 · −0.0055)은 무작위 달 대조군(−0.0043 ~ −0.0072)과 같은 크기입니다.
+- 결론: 미국 지수에서도 MetaDA · MetaIL 채택 근거 없음.
