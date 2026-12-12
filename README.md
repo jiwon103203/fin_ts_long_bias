@@ -266,6 +266,22 @@ paper 의 aci 는 두 DDG 변형) 있지만 차이가 +0.001~+0.007 이고, 9개
 rr_m 0.385, gfexp_m 0.362, ddgda_qlib 0.374, ddgda_lite 0.379 (B&H 0.428). 시드 20 재확인(S10-4)은 아직 돌리지 않았습니다
 (CPU 4코어로 약 5시간; 명령은 `docs/UPGRADE_LOG.md` S10).
 
+## MetaDA (arXiv 2401.03865)
+
+Huang 등의 MetaDA(과제 추론 모듈이 고른 과거 조각 + 최신 데이터로 증분 적응)를 P3 와 같은 틀로 비교했습니다. 예측기가
+LightGBM 이라 과제 임베딩 · GRU 추론 네트워크 · triplet 손실 · κ 신뢰도는 논문대로 옮기고, 적응은 연 1회 기본 모델에 달마다
+나무를 덧붙이는 방식으로 바꿨습니다(MAML · 데이터/라벨 어댑터는 제외). 자세한 대응표와 결정은 `docs/UPGRADE_LOG.md` M1.
+
+```bash
+python run_reweight.py --variants rr_y,rr_m,gfexp_m,ddgda_qlib,ddgda_lite,metail_m,metada_m --seeds 3   # 비교 (4코어 약 4시간)
+python run_reweight.py --variants metail_m,metada_m --metada-config configs/metada.json                  # MetaDA 만
+```
+
+**결과 (9개 자산 일간, paper · ti, 시드 3, 5bp/next_close)** — 채택할 근거가 없습니다. 점추정으로 다른 6개 변형을 모두 넘는
+규칙 행이 5개 있지만(예: ti · aci metada_m 0.376, ti · ev_band metail_m 0.387), 모든 비교의 공동 부트스트랩 구간이 0 을 포함하고
+DSR ≥ 0.95 인 자산이 없으며, Sharpe 가 B&H(0.428)보다 낮습니다. 과거 조각 h* 를 더한 효과(metada_m − metail_m)도 −0.03 ~ +0.01
+입니다. 학습 시간은 rr_m 의 1/4 이하입니다. 표는 `results/upgrade_metada/summary.md`.
+
 ## 구조
 
 ```
@@ -283,10 +299,10 @@ long_bias/
   stats.py              DSR · 정상 블록 부트스트랩 · 시행 기록 (P1-5)
   scenarios.py          실행 시나리오별 평가 · 판정 (P1-5)
   schedule.py           재학습 일정 · 학습 샘플 가중치 공급자 (P3-1)
-  reweight/             DDG-DA 패널 · 프록시 · 메타모델 · 공급자 · GF-Exp (P3-2 ~ P3-4)
+  reweight/             DDG-DA 패널 · 프록시 · 메타모델 · 공급자 · GF-Exp (P3-2 ~ P3-4), MetaDA (metada.py)
 run_reweight.py         P3 실험 러너
 scripts/                run_p1_matrix.sh · summarize_upgrade.py
-configs/                reweight_qlib.json · reweight_lite.json
+configs/                reweight_qlib.json · reweight_lite.json · metada.json
 docs/UPGRADE_LOG.md     단계별 기록 · 결정 사항
 tests/                  특징 식 · 미래 정보 미사용 · 분할 · 전략 · 업데이트 규칙 · 전체 실행 · 회귀 · P1 · P3
 ```

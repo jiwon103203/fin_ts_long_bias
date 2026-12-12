@@ -1,0 +1,23 @@
+{
+  "name": "metada_m",
+  "lookback": 12,
+  "att_dim": 16,
+  "gru_hidden": 32,
+  "margin": 1.0,
+  "kappa": 80.0,
+  "meta_train_years": 14,
+  "epochs": 100,
+  "patience": 15,
+  "batch_size": 16,
+  "lr": 0.001,
+  "val_frac": 0.2,
+  "meta_seed": 0,
+  "latest_months": 1,
+  "adapt_trees": 10,
+  "ogd_trees": 10,
+  "adapt_lr": 0.02,
+  "adapt_num_leaves": 4,
+  "adapt_max_depth": 2,
+  "adapt_min_child": 5,
+  "meta_only": []
+}
