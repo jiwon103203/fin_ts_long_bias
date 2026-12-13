@@ -306,3 +306,18 @@ configs/                reweight_qlib.json · reweight_lite.json · metada.json
 docs/UPGRADE_LOG.md     단계별 기록 · 결정 사항
 tests/                  특징 식 · 미래 정보 미사용 · 분할 · 전략 · 업데이트 규칙 · 전체 실행 · 회귀 · P1 · P3
 ```
+
+## 해외 시장 Update 결과로 KOSPI 예측 (`scripts/cross_market.py`)
+
+미국 지수 4개 · G7 ETF 7개 · 닛케이에 같은 방법(LightGBM + Update)을 돌리고, 그 예측 · 신호 · 특징을 KOSPI 일간 예측에
+합쳤습니다(특징 추가 2종, 예측 평균 · 혼합 · 스태킹, 신호 투표). 해외 값은 KOSPI 종가 시점에 이미 끝난 세션(날짜 D < t)만
+씁니다. 결과는 `results/cross_market/summary.md` 에 있습니다.
+
+```bash
+python scripts/cross_market.py --seeds 20 --n-jobs 4 --out results/cross_market   # 4코어 약 6분
+```
+
+요약: 방향 정확도 · AUC 는 어떤 결합에서도 KOSPI 단독(0.502 · 0.497)과 구간상 차이가 없습니다. Update 전략 Sharpe 는 14개
+비교 중 mix(5bp · 다음 종가, 0.297 → 0.349, [+0.01, +0.10]) 하나만 0 위였고, 그 값도 B&H(0.372) 아래입니다. 미국 장의
+정보는 KOSPI 다음날 시가 갭에 거의 다 반영되기 때문입니다(갭과 상관 0.70, 다음 종가→종가와 0.026). 같은 날 미국 종가를
+쓰면(시차 오류) AUC 0.63 · Sharpe 2.65 가 나와, 정렬을 잘못하면 결과가 크게 부풀려집니다.
