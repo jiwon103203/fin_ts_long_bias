@@ -1,0 +1,227 @@
+{
+  "variants": [
+    "rr_y",
+    "rr_m",
+    "gfexp_m",
+    "ddgda_qlib",
+    "ddgda_lite",
+    "metail_m",
+    "metada_m"
+  ],
+  "tickers": [
+    "^GSPC",
+    "^IXIC",
+    "^NDX",
+    "^SOX"
+  ],
+  "meta_only": [],
+  "freqs": [
+    "D"
+  ],
+  "feature_sets": [
+    "paper",
+    "ti"
+  ],
+  "seeds": 3,
+  "lgbm": {
+    "learning_rate": 0.02,
+    "n_estimators": 1000,
+    "max_depth": 4,
+    "num_leaves": 15,
+    "min_child_samples": 30,
+    "subsample": 0.8,
+    "colsample_bytree": 1.0
+  },
+  "train_years": 14,
+  "test": "2011-2025",
+  "gfexp_half_lives": [
+    2.0,
+    4.0,
+    7.0
+  ],
+  "decision": {
+    "rules": [
+      "plateau",
+      "hysteresis",
+      "ev_band",
+      "ramp",
+      "hedge",
+      "aci"
+    ],
+    "calib": "none",
+    "decision_on": "seed",
+    "nested": true,
+    "lookback": 0,
+    "plateau_w": 2,
+    "hyst_bands": [
+      0.0,
+      0.01,
+      0.02,
+      0.03
+    ],
+    "hyst_spans": [
+      1,
+      3,
+      5
+    ],
+    "ev_kappas": [
+      1.0,
+      2.0
+    ],
+    "ramp_widths": [
+      0.0,
+      0.02,
+      0.05,
+      0.1
+    ],
+    "hedge_etas": [
+      10.0,
+      30.0,
+      100.0
+    ],
+    "hedge_betas": [
+      0.99,
+      0.996,
+      0.999
+    ],
+    "hedge_gain": "log",
+    "hedge_mv_lambda": 1.0,
+    "aci_rhos": [
+      0.8,
+      0.85,
+      0.9,
+      0.95,
+      "auto"
+    ],
+    "aci_gammas": [
+      0.002,
+      0.005,
+      0.01
+    ],
+    "aci_reset_yearly": true,
+    "fixed": {
+      "plateau": {
+        "w": 2
+      },
+      "hysteresis": {
+        "band": 0.02,
+        "span": 3
+      },
+      "ev_band": {
+        "kappa": 1.0
+      },
+      "ramp": {
+        "width": 0.05
+      },
+      "hedge": {
+        "eta": 30.0,
+        "beta": 0.996
+      },
+      "aci": {
+        "rho": 0.9,
+        "gamma": 0.005
+      }
+    }
+  },
+  "scenarios": [
+    "0bp/close",
+    "5bp/next_close",
+    "5bp/next_open"
+  ],
+  "ddgda": {
+    "ddgda_qlib": {
+      "name": "ddgda_qlib",
+      "seg": "M",
+      "H": 30,
+      "loss": "ic",
+      "retrain": "M",
+      "proxy": "ridge",
+      "alpha": 0.01,
+      "clip_weight": 2.0,
+      "clip": "tanh",
+      "mix_lambda": 0.0,
+      "meta_train_years": 5,
+      "embargo_days": 2,
+      "n_meta_seeds": 5,
+      "epochs": 30,
+      "lr": 0.001,
+      "val_frac": 0.2,
+      "meta_only": [],
+      "device": "auto",
+      "n_jobs": 4
+    },
+    "ddgda_lite": {
+      "name": "ddgda_lite",
+      "seg": "Q",
+      "H": 8,
+      "loss": "mse",
+      "retrain": "Q",
+      "proxy": "ridge",
+      "alpha": 0.01,
+      "clip_weight": 2.0,
+      "clip": "tanh",
+      "mix_lambda": 0.0,
+      "meta_train_years": 5,
+      "embargo_days": 2,
+      "n_meta_seeds": 5,
+      "epochs": 30,
+      "lr": 0.001,
+      "val_frac": 0.2,
+      "meta_only": [],
+      "device": "auto",
+      "n_jobs": 4
+    }
+  },
+  "metada": {
+    "metada_m": {
+      "name": "metada_m",
+      "use_history": true,
+      "lookback": 12,
+      "att_dim": 16,
+      "gru_hidden": 32,
+      "margin": 1.0,
+      "kappa": 80.0,
+      "meta_train_years": 14,
+      "epochs": 100,
+      "patience": 15,
+      "batch_size": 16,
+      "lr": 0.001,
+      "val_frac": 0.2,
+      "meta_seed": 0,
+      "latest_months": 1,
+      "adapt_trees": 10,
+      "ogd_trees": 10,
+      "adapt_lr": 0.02,
+      "adapt_num_leaves": 4,
+      "adapt_max_depth": 2,
+      "adapt_min_child": 5,
+      "meta_only": [],
+      "device": "auto"
+    },
+    "metail_m": {
+      "name": "metail_m",
+      "use_history": false,
+      "lookback": 12,
+      "att_dim": 16,
+      "gru_hidden": 32,
+      "margin": 1.0,
+      "kappa": 80.0,
+      "meta_train_years": 14,
+      "epochs": 100,
+      "patience": 15,
+      "batch_size": 16,
+      "lr": 0.001,
+      "val_frac": 0.2,
+      "meta_seed": 0,
+      "latest_months": 1,
+      "adapt_trees": 10,
+      "ogd_trees": 10,
+      "adapt_lr": 0.02,
+      "adapt_num_leaves": 4,
+      "adapt_max_depth": 2,
+      "adapt_min_child": 5,
+      "meta_only": [],
+      "device": "auto"
+    }
+  }
+}

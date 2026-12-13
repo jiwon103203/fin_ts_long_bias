@@ -8,9 +8,14 @@
     ddgda_qlib  configs/reweight_qlib.json (조각 = 월, H = 30, IC 손실, 월 재학습)
     ddgda_lite  configs/reweight_lite.json (조각 = 분기, H = 8, MSE 손실, 분기 재학습)
 
+선택 변형 (``--variants`` 로만 켠다; 기본 실행에는 들어가지 않는다)
+    metail_m    연 1회 기본 모델 + 월마다 최신 조각으로 증분 적응 (MetaDA 논문 Table 2 의 MetaIL)
+    metada_m    metail_m + 과제 추론 모듈이 고른 과거 조각 h* 를 적응 데이터에 더함 (configs/metada.json)
+
     python run_reweight.py                                   # 9개 자산, 일간, paper · ti, 시드 5
     python run_reweight.py --smoke                           # 자산 2개, 평가 2015–2017, 시드 2 (10분 안)
     python run_reweight.py --variants rr_m,ddgda_lite --feature-sets paper --seeds 20
+    python run_reweight.py --variants rr_y,rr_m,gfexp_m,ddgda_qlib,ddgda_lite,metail_m,metada_m   # MetaDA 비교
 
 판정(가이드 '판정 기준' 2 · 3): 같은 결정 규칙에서 DDG 변형이 rr_m 과 gfexp_m 을 모두 넘어야 채택, 기간별 조각 가중치의
 표준편차가 0.05 미만이면 사실상 균등 가중이라 DDG 효과로 해석하지 않는다.
@@ -43,6 +48,8 @@ from long_bias.strategy import theta_grid
 
 logger = logging.getLogger("long_bias")
 VARIANTS = ("rr_y", "rr_m", "gfexp_m", "ddgda_qlib", "ddgda_lite")
+METADA_VARIANTS = ("metail_m", "metada_m")          # 옵션으로만 (기본 --variants 에는 없음)
+ALL_VARIANTS = VARIANTS + METADA_VARIANTS
 
 
 def _csv(s, cast=str):
@@ -66,6 +73,8 @@ def parse_args(argv=None):
     p.add_argument("--n-estimators", type=int, default=None)
     p.add_argument("--gfexp-half-lives", type=lambda s: _csv(s, float), default=[2.0, 4.0, 7.0])
     p.add_argument("--configs-dir", default="configs")
+    p.add_argument("--metada-config", default=None,
+                   help="MetaDA 설정 json (기본 CONFIGS_DIR/metada.json). metail_m 은 같은 설정에서 과거 조각만 끈다")
     p.add_argument("--device", default="auto", help="DDG-DA 메타 계산 장치: auto | cpu | cuda")
     p.add_argument("--decision-rules", type=_csv, default=list(DECISION_RULES))
     p.add_argument("--scenarios", default="0:close,5:next_close,5:next_open")
@@ -81,9 +90,9 @@ def parse_args(argv=None):
                         "DSR · 판정 · summary.md 만 다시 만든다")
     p.add_argument("-q", "--quiet", action="store_true")
     a = p.parse_args(argv)
-    bad = [v for v in a.variants if v not in VARIANTS]
+    bad = [v for v in a.variants if v not in ALL_VARIANTS]
     if bad:
-        p.error(f"--variants 는 {VARIANTS} 중에서: {bad}")
+        p.error(f"--variants 는 {ALL_VARIANTS} 중에서: {bad}")
     if a.smoke:
         a.tickers = a.tickers or ["SPY", "^KS11"]
         a.test_start, a.test_end, a.seeds = 2015, 2017, min(a.seeds, 2)
@@ -132,11 +141,24 @@ def main(argv=None) -> int:
         c.meta_only = tuple(a.meta_only)
         c.device = a.device
         c.n_jobs = a.n_jobs
+    mda_cfgs = {}
+    if any(v in METADA_VARIANTS for v in a.variants):
+        from dataclasses import replace as _replace
+
+        from long_bias.reweight.metada import MetaDAConfig
+        path = a.metada_config or os.path.join(a.configs_dir, "metada.json")
+        base = MetaDAConfig.from_json(path) if os.path.exists(path) else MetaDAConfig()
+        base = _replace(base, meta_only=tuple(a.meta_only), device=a.device)
+        mda_cfgs = {"metada_m": _replace(base, name="metada_m", use_history=True),
+                    "metail_m": _replace(base, name="metail_m", use_history=False)}
+        mda_cfgs = {k: v for k, v in mda_cfgs.items() if k in a.variants}
     config = {"variants": a.variants, "tickers": tickers, "meta_only": a.meta_only, "freqs": a.freqs,
               "feature_sets": a.feature_sets, "seeds": a.seeds, "lgbm": cfg.lgbm, "train_years": a.train_years,
               "test": f"{a.test_start}-{a.test_end}", "gfexp_half_lives": a.gfexp_half_lives,
               "decision": decision.to_dict(), "scenarios": [s.name for s in scen],
               "ddgda": {k: v.__dict__ for k, v in ddg_cfgs.items()}}
+    if mda_cfgs:   # 기본 실행의 run_config.json 은 그대로 둔다
+        config["metada"] = {k: v.__dict__ for k, v in mda_cfgs.items()}
     with open(os.path.join(a.out, "run_config.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, ensure_ascii=False, indent=2, default=list)
 
@@ -147,7 +169,7 @@ def main(argv=None) -> int:
     timings["data"] = time.time() - t0
 
     trials_path = os.path.join(a.out, "trials.jsonl")
-    all_tabs, ddg_diag, gf_choice = [], {}, []
+    all_tabs, ddg_diag, gf_choice, mda_diag = [], {}, [], {}
     for variant in a.variants:
         t1 = time.time()
         if variant == "rr_y":
@@ -165,6 +187,24 @@ def main(argv=None) -> int:
                                           main_sc.exec_mode, first=a.gfexp_half_lives[len(a.gfexp_half_lives) // 2])
                 preds.append(ps)
                 gf_choice.append(ch.assign(ticker=ps.ticker, freq=ps.freq, feature_set=ps.feature_set))
+        elif variant == "metail_m":
+            from long_bias.reweight.metada import run_metada
+            preds = run_metada(jobs, cfg, mda_cfgs[variant], None, a.n_jobs, cache)
+        elif variant == "metada_m":
+            from long_bias.reweight.metada import TaskInference, run_metada
+            mcfg = mda_cfgs[variant]
+            preds = []
+            for fs in a.feature_sets:
+                for freq in a.freqs:
+                    js = [j for j in jobs if j["feature_set"] == fs and j["freq"] == freq]
+                    mj = [j for j in meta_jobs if j["feature_set"] == fs and j["freq"] == freq]
+                    if not js:
+                        continue
+                    years = sorted({y for j in js for y in evaluation_years(j["ds"], j["data_start"], cfg)})
+                    sel = TaskInference(mcfg, {j["ticker"]: j["ds"] for j in js + mj}, js[0]["cols"], years,
+                                        cache_dir=os.path.join(a.out, "reweight_cache"), tag=f"{freq}-{fs}")
+                    preds += run_metada(js, cfg, mcfg, sel, a.n_jobs, cache)
+                    mda_diag[(variant, freq, fs)] = sel
         else:
             dcfg = ddg_cfgs[variant]
             preds = []
@@ -214,6 +254,12 @@ def main(argv=None) -> int:
             json.dump(prov.meta_diagnostics(), f, ensure_ascii=False, default=str)
         timings[f"ddg_{variant}_{freq}_{fs}"] = prov.timings
     wstd = pd.concat(wstd, ignore_index=True) if wstd else pd.DataFrame()
+    for (variant, freq, fs), sel in mda_diag.items():
+        sel.selection_table().assign(variant=variant, freq=freq, feature_set=fs).to_csv(
+            os.path.join(a.out, f"metada_selection_{freq}_{fs}.csv"), index=False)
+        with open(os.path.join(a.out, f"metada_meta_{freq}_{fs}.json"), "w", encoding="utf-8") as f:
+            json.dump(sel.diagnostics(), f, ensure_ascii=False, default=str)
+        timings[f"metada_{freq}_{fs}"] = sel.timings
     if len(wstd):
         wstd.to_csv(os.path.join(a.out, "segment_weight_sd.csv"), index=False)
 
@@ -222,11 +268,14 @@ def main(argv=None) -> int:
     p1v.to_csv(os.path.join(a.out, "p1_verdict.csv"), index=False)
     p3v = p3_verdict(dec, rets, wstd, main_sc.name, a.n_boot)
     p3v.to_csv(os.path.join(a.out, "p3_verdict.csv"), index=False)
+    mdv = metada_verdict(dec, rets, main_sc.name, a.n_boot, _selection_rates(a.out))
+    if len(mdv):
+        mdv.to_csv(os.path.join(a.out, "metada_verdict.csv"), index=False)
     timings["total"] = time.time() - t0
     with open(os.path.join(a.out, "timings.json"), "w", encoding="utf-8") as f:
         json.dump(timings, f, indent=2, default=float)
     order = [main_sc.name] + [n for n in names if n != main_sc.name]
-    write_reweight_summary(os.path.join(a.out, "summary.md"), dec, p3v, wstd, config, order, timings)
+    write_reweight_summary(os.path.join(a.out, "summary.md"), dec, p3v, wstd, config, order, timings, mdv)
     if not a.no_plots:
         for (variant, freq, fs), prov in ddg_diag.items():
             plot_weight_heatmap(prov.weight_table(), os.path.join(a.out, f"weights_{variant}_{freq}_{fs}.png"),
@@ -259,7 +308,10 @@ def resummarize(out: str, n_boot: int = 2000) -> int:
     p3v.to_csv(os.path.join(out, "p3_verdict.csv"), index=False)
     names = config.get("scenarios", [main_name])
     order = [main_name] + [n for n in names if n != main_name]
-    write_reweight_summary(os.path.join(out, "summary.md"), dec, p3v, wstd, config, order, timings)
+    mdv = metada_verdict(dec, rets, main_name, n_boot, _selection_rates(out))
+    if len(mdv):
+        mdv.to_csv(os.path.join(out, "metada_verdict.csv"), index=False)
+    write_reweight_summary(os.path.join(out, "summary.md"), dec, p3v, wstd, config, order, timings, mdv)
     print(f"결과: {out}/summary.md (resummarize)")
     return 0
 
@@ -311,7 +363,66 @@ def p3_verdict(dec: pd.DataFrame, rets: pd.DataFrame, wstd: pd.DataFrame, scenar
     return pd.DataFrame(rows)
 
 
-def write_reweight_summary(path, dec, p3v, wstd, config, scenarios, timings):
+def _selection_rates(out: str) -> pd.DataFrame:
+    """metada_selection_*.csv 에서 (freq, feature_set) 별 과거 조각을 넣은 달의 비율."""
+    import glob
+
+    rows = []
+    for f in sorted(glob.glob(os.path.join(out, "metada_selection_*.csv"))):
+        t = pd.read_csv(f)
+        if len(t):
+            rows.append({"freq": t["freq"].iloc[0], "feature_set": t["feature_set"].iloc[0],
+                         "h_rate": float(t["included"].astype(bool).mean()), "n_periods": len(t)})
+    return pd.DataFrame(rows)
+
+
+def metada_verdict(dec: pd.DataFrame, rets: pd.DataFrame, scenario: str, n_boot: int = 2000,
+                   rates: pd.DataFrame | None = None) -> pd.DataFrame:
+    """MetaDA · MetaIL 판정. 규칙 · 특징 묶음마다 후보(metail_m · metada_m)의 자산 평균 Sharpe(전체 구간)를 같은 실행의
+    다른 모든 변형(rr_y · rr_m · gfexp_m · ddgda_* · 다른 후보)과 비교한다. 채택 = 결정 규칙에서 모든 변형보다 높음.
+    각 비교의 자산 공동 정상 블록 부트스트랩 95% 구간, ci_excludes_0 = 모든 구간 하한 > 0, DSR ≥ 0.95 자산 수를 함께 낸다."""
+    rows = []
+    s = dec[(dec["scenario"] == scenario) & (dec["strategy"] != "Best")]
+    r = rets[rets["scenario"] == scenario]
+    for (freq, fs, st), g in s.groupby(["freq", "feature_set", "strategy"], sort=False):
+        mean_sh = g.groupby("variant")["sharpe_full"].mean()
+        cands = [v for v in METADA_VARIANTS if v in mean_sh.index]
+        if not cands:
+            continue
+        rr = r[(r["freq"] == freq) & (r["feature_set"] == fs) & (r["strategy"] == st)]
+        wide = rr.pivot_table(index="date", columns=["variant", "ticker"], values="excess")
+        for v in cands:
+            refs = [x for x in ALL_VARIANTS if x in mean_sh.index and x != v]
+            row = {"freq": freq, "feature_set": fs, "strategy": st, "variant": v, "sharpe": mean_sh[v]}
+            lows = []
+            for ref in refs:
+                tks = sorted(set(t for vv, t in wide.columns if vv == v) & set(t for vv, t in wide.columns if vv == ref))
+                row[f"{ref}_sharpe"] = mean_sh[ref]
+                row[f"vs_{ref}_diff"] = mean_sh[v] - mean_sh[ref]
+                if not tks:
+                    row[f"vs_{ref}_lo"] = row[f"vs_{ref}_hi"] = np.nan
+                    lows.append(np.nan)
+                    continue
+                A = np.stack([wide[(v, t)].to_numpy() for t in tks])
+                B = np.stack([wide[(ref, t)].to_numpy() for t in tks])
+                bt = stationary_bootstrap_diff(A, B, MEAN_BLOCK[freq], n_boot, 0, PERIODS_PER_YEAR[freq])
+                lo, hi = (bt["mean_lo"], bt["mean_hi"]) if len(tks) > 1 else (bt["lo"], bt["hi"])
+                row[f"vs_{ref}_lo"], row[f"vs_{ref}_hi"] = lo, hi
+                lows.append(lo)
+            dv = g[g["variant"] == v]["dsr"] if "dsr" in g else pd.Series(dtype=float)
+            row["n_assets"] = int(g[g["variant"] == v]["ticker"].nunique())
+            row["n_dsr_ge_95"] = int((dv >= 0.95).sum())
+            row["beats_all"] = bool(refs) and all(mean_sh[v] > mean_sh[x] for x in refs)
+            row["ci_excludes_0"] = bool(refs) and all(np.isfinite(x) and x > 0 for x in lows)
+            hr = rates[(rates["freq"] == freq) & (rates["feature_set"] == fs)]["h_rate"] \
+                if rates is not None and len(rates) and v == "metada_m" else pd.Series(dtype=float)
+            row["h_rate"] = float(hr.iloc[0]) if len(hr) else np.nan
+            row["adopt"] = bool(is_decision_rule(st) and row["beats_all"])
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def write_reweight_summary(path, dec, p3v, wstd, config, scenarios, timings, mdv=None):
     out = ["# P3 학습 샘플 재가중 비교", "",
            "설정: " + ", ".join(f"`{k}={v}`" for k, v in config.items() if k not in ("ddgda", "decision")), "",
            "모든 변형은 같은 평가 행 · 같은 P1 결정 계층을 쓴다. Sharpe = 평가 구간 전체 Sharpe 의 자산 평균 (시드 평균)."]
@@ -325,6 +436,19 @@ def write_reweight_summary(path, dec, p3v, wstd, config, scenarios, timings):
                 "gfexp_m 을 모두 넘고, 가중치 표준편차 중앙값 ≥ 0.05. 구간은 자산 공동 정상 블록 부트스트랩의 자산 평균 "
                 "Sharpe 차이 95% 구간, ci_excludes_0 = 두 구간 하한이 모두 0 초과. n_dsr_ge_95 = DSR ≥ 0.95 인 자산 수 "
                 "(DSR 은 모든 변형의 시행을 합친 최종 시행 기록 기준).", "", _md_table(v)]
+    if mdv is not None and len(mdv):
+        m = mdv.copy()
+        keep = ["freq", "feature_set", "strategy", "variant", "sharpe"]
+        keep += [c for c in m.columns if c.startswith("vs_") and c.endswith(("_diff", "_lo", "_hi"))]
+        keep += ["n_dsr_ge_95", "h_rate", "beats_all", "ci_excludes_0", "adopt"]
+        m = m[[c for c in keep if c in m.columns]]
+        for c in [c for c in m.columns if c.endswith(("_lo", "_hi", "_diff")) or c in ("sharpe", "h_rate")]:
+            m[c] = m[c].map(lambda x: _fmt(x, 3))
+        out += ["", f"## MetaDA 판정 (주 시나리오 {scenarios[0] if scenarios else ''})", "",
+                "adopt = 결정 규칙(Update · P1 규칙)에서 후보의 자산 평균 Sharpe 가 같은 실행의 다른 모든 변형보다 높음. "
+                "vs_X = 후보 − X 의 자산 평균 Sharpe 차이와 자산 공동 정상 블록 부트스트랩 95% 구간. "
+                "ci_excludes_0 = 모든 구간 하한 > 0. h_rate = 과거 조각 h* 를 넣은 달의 비율 (신뢰도 κ 통과).",
+                "", _md_table(m)]
     for sc in scenarios:
         s = dec[(dec["scenario"] == sc) & (dec["strategy"] != "Best")]
         if s.empty:
