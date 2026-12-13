@@ -1,0 +1,41 @@
+{
+  "kr": "^KS11",
+  "foreign": [
+    "^GSPC",
+    "^IXIC",
+    "^NDX",
+    "^SOX",
+    "SPY",
+    "EWJ",
+    "EWU",
+    "EWG",
+    "EWQ",
+    "EWC",
+    "EWI",
+    "^N225"
+  ],
+  "us4": [
+    "^GSPC",
+    "^IXIC",
+    "^NDX",
+    "^SOX"
+  ],
+  "seeds": 20,
+  "n_boot": 2000,
+  "mean_block": 20,
+  "test": "2011-2025",
+  "feature_set": "paper",
+  "scenarios": {
+    "0bp/close": [
+      0.0,
+      0
+    ],
+    "5bp/next_close": [
+      5.0,
+      1
+    ]
+  },
+  "foreign_prob_coverage": 0.999568338785896,
+  "fit_seconds": 362,
+  "total_seconds": 374
+}
